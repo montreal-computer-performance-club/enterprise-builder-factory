@@ -1,0 +1,805 @@
+using System.Collections.Immutable;
+using System.Reflection;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests.Netex;
+
+namespace MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests;
+
+public class EnterpriseBuilderGeneratorTests
+{
+    [Test]
+    public async Task LineBuilder_FluentMethodsAndMutableProperties_PopulateDeclaredAndInheritedMembers()
+    {
+        var created = new DateTimeOffset(2026, 12, 9, 8, 0, 0, TimeSpan.FromHours(-5));
+
+        var builder = new Line.Builder()
+            .WithId("STM:Line:2")
+            .WithVersion("2026.12")
+            .WithCreated(created)
+            .WithDataSourceRef("STM:DataSource:GTFS")
+            .WithName(new MultilingualString("Ligne 2 - Orange", "fr-CA"))
+            .WithShortName(new MultilingualString("Orange", "fr-CA"))
+            .WithTransportMode(AllVehicleModesOfTransportEnumeration.Metro)
+            .WithPublicCode("2")
+            .WithAuthorityRef("ARTM:Authority:1")
+            .WithOperatorRef("STM:Operator:1")
+            .WithLineType(LineTypeEnumeration.Urban)
+            .WithMonitored(true)
+            .WithRestrictedLine(false)
+            .WithPresentation(
+                new PresentationStructure { Colour = "EF8122", TextColour = "FFFFFF" }
+            );
+
+        await Assert.That(builder.Id).IsEqualTo("STM:Line:2");
+        await Assert.That(builder.Version).IsEqualTo("2026.12");
+        await Assert.That(builder.Created).IsEqualTo(created);
+        await Assert.That(builder.DataSourceRef).IsEqualTo("STM:DataSource:GTFS");
+        await Assert
+            .That(builder.Name)
+            .IsEqualTo(new MultilingualString("Ligne 2 - Orange", "fr-CA"));
+        await Assert
+            .That(builder.TransportMode)
+            .IsEqualTo(AllVehicleModesOfTransportEnumeration.Metro);
+        await Assert.That(builder.PublicCode).IsEqualTo("2");
+        await Assert.That(builder.LineType).IsEqualTo(LineTypeEnumeration.Urban);
+        await Assert.That(builder.Monitored).IsTrue();
+        await Assert.That(builder.RestrictedLine).IsFalse();
+        await Assert.That(builder.Presentation?.Colour).IsEqualTo("EF8122");
+
+        // Mutable setter double can also be mutated directly and cleared for reference types
+        builder.PublicCode = "2-ORANGE";
+        builder.Name = null;
+        await Assert.That(builder.PublicCode).IsEqualTo("2-ORANGE");
+        await Assert.That(builder.Name).IsNull();
+    }
+
+    [Test]
+    public async Task NestedBuilders_InitializerAndAutoInstantiatingWithDelegates_WorkAcrossMultipleLevels()
+    {
+        // 1. Object initializer expression syntax with target-typed new()
+        var stopBuilder = new StopPlace.Builder
+        {
+            Id = "STM:StopPlace:Berri-UQAM",
+            Name = new MultilingualString("Station Berri-UQAM", "fr-CA"),
+            Presentation = new()
+            {
+                Colour = "EF8122",
+                TextColour = "FFFFFF",
+                ColourSystem = "RGB",
+            },
+            AccessibilityAssessment = new()
+            {
+                Id = "STM:AccessibilityAssessment:Berri",
+                MobilityImpairedAccess = LimitationStatusEnumeration.True,
+                Limitation = new()
+                {
+                    Id = "STM:AccessibilityLimitation:Berri",
+                    WheelchairAccess = LimitationStatusEnumeration.True,
+                    StepFreeAccess = LimitationStatusEnumeration.True,
+                    LiftFreeAccess = LimitationStatusEnumeration.True,
+                },
+            },
+        };
+
+        await Assert.That(stopBuilder.Presentation?.Colour).IsEqualTo("EF8122");
+        await Assert
+            .That(stopBuilder.AccessibilityAssessment?.Limitation?.LiftFreeAccess)
+            .IsEqualTo(LimitationStatusEnumeration.True);
+
+        // 2. Auto-instantiating With*(Action<TBuilder>) fluent chaining on an empty builder (2 levels deep)
+        var lineBuilder = new Line.Builder().WithId("STM:Line:1");
+        await Assert.That(lineBuilder.Presentation).IsNull();
+        await Assert.That(lineBuilder.AccessibilityAssessment).IsNull();
+
+        lineBuilder
+            .WithPresentation(p => p.WithColour("009EE0").WithTextColour("FFFFFF"))
+            .WithContactDetails(c => c.WithPhone("+1-514-786-4636").WithEmail("info@stm.info"))
+            .WithAccessibilityAssessment(a =>
+                a.WithId("STM:AccessibilityAssessment:Line1")
+                    .WithMobilityImpairedAccess(LimitationStatusEnumeration.Partial)
+                    .WithLimitation(l =>
+                        l.WithId("STM:AccessibilityLimitation:Line1")
+                            .WithWheelchairAccess(LimitationStatusEnumeration.Partial)
+                            .WithEscalatorFreeAccess(LimitationStatusEnumeration.False)
+                    )
+            );
+
+        await Assert.That(lineBuilder.Presentation?.Colour).IsEqualTo("009EE0");
+        await Assert.That(lineBuilder.Presentation?.TextColour).IsEqualTo("FFFFFF");
+        await Assert.That(lineBuilder.ContactDetails?.Phone).IsEqualTo("+1-514-786-4636");
+        await Assert
+            .That(lineBuilder.AccessibilityAssessment?.MobilityImpairedAccess)
+            .IsEqualTo(LimitationStatusEnumeration.Partial);
+        await Assert
+            .That(lineBuilder.AccessibilityAssessment?.Limitation?.WheelchairAccess)
+            .IsEqualTo(LimitationStatusEnumeration.Partial);
+
+        // 3. Clearing via With*(null) resolves without overload ambiguity and resets slot to null
+        lineBuilder.WithPresentation(null);
+        await Assert.That(lineBuilder.Presentation).IsNull();
+
+        // 4. Null configure delegate throws before auto-instantiating the slot
+        await Assert
+            .That(() => lineBuilder.WithPresentation((Action<PresentationStructure.Builder>)null!))
+            .Throws<ArgumentNullException>()
+            .WithParameterName("configure");
+        await Assert.That(lineBuilder.Presentation).IsNull();
+    }
+
+    [Test]
+    public async Task NestedBuilders_UnionCopyOnWrite_SharesSingleObjectSlotAndPromotesLazily()
+    {
+        var originalPresentation = new PresentationStructure
+        {
+            Colour = "EF8122",
+            TextColour = "FFFFFF",
+            ColourSystem = "Pantone",
+        };
+        var originalLimitation = new AccessibilityLimitation
+        {
+            Id = "STM:Limitation:1",
+            WheelchairAccess = LimitationStatusEnumeration.True,
+            StepFreeAccess = LimitationStatusEnumeration.True,
+            EscalatorFreeAccess = LimitationStatusEnumeration.False,
+            LiftFreeAccess = LimitationStatusEnumeration.True,
+        };
+        var originalAssessment = new AccessibilityAssessment
+        {
+            Id = "STM:Assessment:1",
+            Version = "1",
+            MobilityImpairedAccess = LimitationStatusEnumeration.True,
+            Limitation = originalLimitation,
+        };
+
+        var existingLine = new Line
+        {
+            Id = "STM:Line:2",
+            Name = new MultilingualString("Ligne 2 - Orange", "fr-CA"),
+            Presentation = originalPresentation,
+            AccessibilityAssessment = originalAssessment,
+        };
+
+        var builder = new Line.Builder(existingLine);
+
+        var presentationField = typeof(Line.Builder).GetField(
+            "_presentation",
+            BindingFlags.NonPublic | BindingFlags.Instance
+        )!;
+        var assessmentField = typeof(Line.Builder).GetField(
+            "_accessibilityAssessment",
+            BindingFlags.NonPublic | BindingFlags.Instance
+        )!;
+
+        // Union backing struct stores a single object? slot in memory
+        var slotInstanceFields = presentationField.FieldType.GetFields(
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance
+        );
+        var singleBackingSlot = await Assert.That(slotInstanceFields).HasSingleItem();
+        await Assert.That(singleBackingSlot.FieldType).IsEqualTo(typeof(object));
+
+        // Before promotion, the union slots hold the untouched immutable NeTEx instances directly (zero builder allocations)
+        await Assert
+            .That(GetUnionSlotValue(presentationField, builder))
+            .IsSameReferenceAs(originalPresentation);
+        await Assert
+            .That(GetUnionSlotValue(assessmentField, builder))
+            .IsSameReferenceAs(originalAssessment);
+
+        // Mutating Presentation via WithPresentation(Action<...>) promotes _presentation once, preserving untouched fields
+        builder.WithPresentation(p => p.WithTextColour("000000"));
+
+        await Assert
+            .That(GetUnionSlotValue(presentationField, builder))
+            .IsTypeOf<PresentationStructure.Builder>();
+        await Assert.That(builder.Presentation?.Colour).IsEqualTo("EF8122");
+        await Assert.That(builder.Presentation?.ColourSystem).IsEqualTo("Pantone");
+        await Assert.That(builder.Presentation?.TextColour).IsEqualTo("000000");
+        await Assert.That(originalPresentation.TextColour).IsEqualTo("FFFFFF");
+
+        // Untouched sibling slot (_accessibilityAssessment) STILL holds the original immutable object
+        await Assert
+            .That(GetUnionSlotValue(assessmentField, builder))
+            .IsSameReferenceAs(originalAssessment);
+
+        // Promoting outer AccessibilityAssessment keeps its inner _limitation slot unpromoted until Limitation is accessed!
+        builder.WithAccessibilityAssessment(a => a.WithVersion("2"));
+        var assessmentBuilder = builder.AccessibilityAssessment!;
+        var limitationField = typeof(AccessibilityAssessment.Builder).GetField(
+            "_limitation",
+            BindingFlags.NonPublic | BindingFlags.Instance
+        )!;
+        await Assert
+            .That(GetUnionSlotValue(limitationField, assessmentBuilder))
+            .IsSameReferenceAs(originalLimitation);
+
+        // Reading assessmentBuilder.Limitation promotes the second level on demand, preserving value-type enum fields
+        var limitationBuilder = assessmentBuilder.Limitation!;
+        await Assert
+            .That(limitationBuilder.WheelchairAccess)
+            .IsEqualTo(LimitationStatusEnumeration.True);
+        await Assert
+            .That(limitationBuilder.EscalatorFreeAccess)
+            .IsEqualTo(LimitationStatusEnumeration.False);
+        await Assert
+            .That(GetUnionSlotValue(limitationField, assessmentBuilder))
+            .IsSameReferenceAs(limitationBuilder);
+    }
+
+    [Test]
+    public async Task CopyConstructor_FromExistingNetexStopPlaceAndServiceJourney_CopiesAllDeclaredAndInheritedValues()
+    {
+        var created = new DateTimeOffset(2026, 5, 1, 0, 0, 0, TimeSpan.FromHours(-4));
+        var updated = new DateTimeOffset(2026, 12, 9, 12, 30, 0, TimeSpan.FromHours(-5));
+
+        var quay1 = new Quay
+        {
+            Id = "STM:Quay:Berri-Orange-Montmorency",
+            Version = "1",
+            Name = new MultilingualString("Quai direction Montmorency", "fr-CA"),
+            PublicCode = "Q1",
+            CompassBearing = 330.5f,
+        };
+
+        var existingStopPlace = new StopPlace
+        {
+            Id = "STM:StopPlace:Berri-UQAM",
+            Version = "3",
+            Created = created,
+            DataSourceRef = "STM:DataSource:IFOPT",
+            ResponsibilitySetRef = "STM:ResponsibilitySet:Stations",
+            Name = new MultilingualString("Station Berri-UQAM", "fr-CA"),
+            ShortName = new MultilingualString("Berri-UQAM", "fr-CA"),
+            CrossRoad = new MultilingualString("Rue Sainte-Catherine Est", "fr-CA"),
+            Presentation = new PresentationStructure { Colour = "EF8122" },
+            TopographicPlaceRef = "QC:TopographicPlace:Montreal",
+            SiteType = SiteTypeEnumeration.Metro,
+            AtCentre = true,
+            PublicCode = "BERRI",
+            StopPlaceType = StopTypeEnumeration.MetroStation,
+            BorderCrossing = false,
+            Weighting = InterchangeWeightingEnumeration.PreferredInterchange,
+            Quays = [quay1],
+        };
+
+        var builder = new StopPlace.Builder(existingStopPlace)
+            .WithVersion("4")
+            .WithChanged(updated);
+
+        // Unmodified values copied from existing StopPlace (across entire base hierarchy)
+        await Assert.That(builder.Id).IsEqualTo("STM:StopPlace:Berri-UQAM");
+        await Assert.That(builder.Created).IsEqualTo(created);
+        await Assert.That(builder.DataSourceRef).IsEqualTo("STM:DataSource:IFOPT");
+        await Assert.That(builder.ResponsibilitySetRef).IsEqualTo("STM:ResponsibilitySet:Stations");
+        await Assert.That(builder.Name).IsEqualTo(existingStopPlace.Name);
+        await Assert.That(builder.ShortName).IsEqualTo(existingStopPlace.ShortName);
+        await Assert.That(builder.CrossRoad).IsEqualTo(existingStopPlace.CrossRoad);
+        await Assert.That(builder.Presentation?.Colour).IsEqualTo("EF8122");
+        await Assert.That(builder.TopographicPlaceRef).IsEqualTo("QC:TopographicPlace:Montreal");
+        await Assert.That(builder.SiteType).IsEqualTo(SiteTypeEnumeration.Metro);
+        await Assert.That(builder.AtCentre).IsTrue();
+        await Assert.That(builder.PublicCode).IsEqualTo("BERRI");
+        await Assert.That(builder.StopPlaceType).IsEqualTo(StopTypeEnumeration.MetroStation);
+        await Assert.That(builder.BorderCrossing).IsFalse();
+        await Assert
+            .That(builder.Weighting)
+            .IsEqualTo(InterchangeWeightingEnumeration.PreferredInterchange);
+        await Assert.That(builder.Quays).IsSameReferenceAs(existingStopPlace.Quays);
+
+        // Mutated values reflect fluent overrides while leaving original immutable model untouched
+        await Assert.That(builder.Version).IsEqualTo("4");
+        await Assert.That(builder.Changed).IsEqualTo(updated);
+        await Assert.That(existingStopPlace.Version).IsEqualTo("3");
+        await Assert.That(existingStopPlace.Changed).IsNull();
+
+        // Value-type heavy ServiceJourney copy constructor check
+        var journey = new ServiceJourney
+        {
+            Id = "EXO:ServiceJourney:SH-804",
+            Version = "1",
+            DepartureTime = new TimeOnly(7, 42),
+            JourneyDuration = TimeSpan.FromMinutes(53),
+            DayOffset = 0,
+            LineRef = "EXO:Line:13-MontSaintHilaire",
+            OperatorRef = "EXO:Operator:1",
+            DirectionType = DirectionTypeEnumeration.Inbound,
+        };
+
+        var journeyBuilder = new ServiceJourney.Builder(journey).WithDepartureTime(
+            new TimeOnly(7, 45)
+        );
+        await Assert.That(journeyBuilder.Id).IsEqualTo("EXO:ServiceJourney:SH-804");
+        await Assert.That(journeyBuilder.DepartureTime).IsEqualTo(new TimeOnly(7, 45));
+        await Assert.That(journeyBuilder.JourneyDuration).IsEqualTo(TimeSpan.FromMinutes(53));
+        await Assert.That(journeyBuilder.LineRef).IsEqualTo("EXO:Line:13-MontSaintHilaire");
+        await Assert.That(journeyBuilder.DirectionType).IsEqualTo(DirectionTypeEnumeration.Inbound);
+    }
+
+    [Test]
+    public async Task CopyConstructor_NullSource_ThrowsArgumentNullException()
+    {
+        await Assert
+            .That(() => new Line.Builder(null!))
+            .Throws<ArgumentNullException>()
+            .WithParameterName("source");
+    }
+
+    [Test]
+    public async Task StopPlaceBuilder_MultiLevelNetexHierarchy_IncludesAllBaseGetInitPropertiesAndExcludesGetOnly()
+    {
+        var builder = new StopPlace.Builder()
+            .WithId("STM:StopPlace:Berri-UQAM")
+            .WithVersion("1")
+            .WithResponsibilitySetRef("STM:ResponsibilitySet:Stations")
+            .WithName(new MultilingualString("Station Berri-UQAM", "fr-CA"))
+            .WithCrossRoad(new MultilingualString("Rue Sainte-Catherine Est", "fr-CA"))
+            .WithTopographicPlaceRef("QC:TopographicPlace:Montreal")
+            .WithSiteType(SiteTypeEnumeration.Metro)
+            .WithAtCentre(true)
+            .WithPublicCode("BERRI")
+            .WithStopPlaceType(StopTypeEnumeration.MetroStation)
+            .WithBorderCrossing(false)
+            .WithWeighting(InterchangeWeightingEnumeration.PreferredInterchange)
+            .WithQuays([]);
+
+        await Assert.That(builder.Id).IsEqualTo("STM:StopPlace:Berri-UQAM");
+        await Assert.That(builder.ResponsibilitySetRef).IsEqualTo("STM:ResponsibilitySet:Stations");
+        await Assert.That(builder.CrossRoad?.Value).IsEqualTo("Rue Sainte-Catherine Est");
+        await Assert.That(builder.TopographicPlaceRef).IsEqualTo("QC:TopographicPlace:Montreal");
+        await Assert.That(builder.AtCentre).IsTrue();
+        await Assert.That(builder.StopPlaceType).IsEqualTo(StopTypeEnumeration.MetroStation);
+        await Assert
+            .That(builder.Weighting)
+            .IsEqualTo(InterchangeWeightingEnumeration.PreferredInterchange);
+        await Assert.That(builder.Quays).IsNotNull();
+
+        // Computed get-only properties (EntityStructure.NameOfClass, Line.HasPresentation) are not mirrored
+        await Assert.That(typeof(StopPlace.Builder).GetProperty("NameOfClass")).IsNull();
+        await Assert.That(typeof(Line.Builder).GetProperty("HasPresentation")).IsNull();
+    }
+
+    [Test]
+    public async Task BuilderNullability_MakesReferenceTypesNullableAndKeepsValueTypesNonNullable()
+    {
+        var nullabilityContext = new NullabilityInfoContext();
+
+        // Required non-nullable reference types on ServiceJourney / StopPlace become Nullable on Builder
+        var lineRefProp = typeof(ServiceJourney.Builder).GetProperty(
+            nameof(ServiceJourney.LineRef)
+        )!;
+        var quaysProp = typeof(StopPlace.Builder).GetProperty(nameof(StopPlace.Quays))!;
+        await Assert
+            .That(nullabilityContext.Create(lineRefProp).ReadState)
+            .IsEqualTo(NullabilityState.Nullable);
+        await Assert
+            .That(nullabilityContext.Create(quaysProp).ReadState)
+            .IsEqualTo(NullabilityState.Nullable);
+
+        // Nested buildable type property exposes T.Builder? (nullable)
+        var presentationProp = typeof(Line.Builder).GetProperty(nameof(Line.Presentation))!;
+        await Assert
+            .That(presentationProp.PropertyType)
+            .IsEqualTo(typeof(PresentationStructure.Builder));
+        await Assert
+            .That(nullabilityContext.Create(presentationProp).ReadState)
+            .IsEqualTo(NullabilityState.Nullable);
+
+        // Non-nullable value types remain non-nullable (not Nullable<T>)
+        var departureTimeProp = typeof(ServiceJourney.Builder).GetProperty(
+            nameof(ServiceJourney.DepartureTime)
+        )!;
+        var dayOffsetProp = typeof(ServiceJourney.Builder).GetProperty(
+            nameof(ServiceJourney.DayOffset)
+        )!;
+        var directionTypeProp = typeof(ServiceJourney.Builder).GetProperty(
+            nameof(ServiceJourney.DirectionType)
+        )!;
+        await Assert.That(departureTimeProp.PropertyType).IsEqualTo(typeof(TimeOnly));
+        await Assert.That(dayOffsetProp.PropertyType).IsEqualTo(typeof(int));
+        await Assert
+            .That(directionTypeProp.PropertyType)
+            .IsEqualTo(typeof(DirectionTypeEnumeration));
+
+        // Already-nullable value types remain Nullable<T>
+        var durationProp = typeof(ServiceJourney.Builder).GetProperty(
+            nameof(ServiceJourney.JourneyDuration)
+        )!;
+        await Assert.That(durationProp.PropertyType).IsEqualTo(typeof(TimeSpan?));
+    }
+
+    [Test]
+    public async Task DriverOutput_NetexDestinationDisplayWithNestedPresentation_EmitsUnionSlotAndOverloads(
+        CancellationToken cancellationToken
+    )
+    {
+        const string source = """
+            using System;
+            using MontrealComputerPerformanceClub.EnterpriseBuilderFactory;
+
+            namespace Netex.NetworkDescription;
+
+            public sealed record MultilingualString(string Value, string? Lang = null);
+
+            public partial class PresentationStructure
+            {
+                public string? Colour { get; init; }
+
+                [EnterpriseBuilder]
+                public partial class Builder;
+            }
+
+            public partial class DestinationDisplay
+            {
+                public required string Id { get; init; }
+                public required MultilingualString FrontText { get; init; }
+                public PresentationStructure? Presentation { get; init; }
+
+                [EnterpriseBuilder]
+                public partial class Builder;
+            }
+            """;
+
+        var (outputCompilation, runResult) = RunGenerator(source, cancellationToken);
+
+        await Assert.That(runResult.Diagnostics).IsEmpty();
+        await Assert
+            .That(
+                outputCompilation
+                    .GetDiagnostics(cancellationToken)
+                    .Where(d => d.Severity == DiagnosticSeverity.Error)
+            )
+            .IsEmpty();
+
+        var builderTrees = runResult
+            .GeneratedTrees.Where(t =>
+                t.FilePath.EndsWith(
+                    "Netex.NetworkDescription.DestinationDisplay.Builder.g.cs",
+                    StringComparison.Ordinal
+                )
+            )
+            .ToArray();
+
+        var generated = await Assert.That(builderTrees).HasSingleItem();
+
+        const string expected = """
+            // <auto-generated/>
+            #nullable enable
+
+            namespace Netex.NetworkDescription
+            {
+                partial class DestinationDisplay
+                {
+                    partial class Builder
+                    {
+                        private global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.BuilderSlot<
+                            global::Netex.NetworkDescription.PresentationStructure,
+                            global::Netex.NetworkDescription.PresentationStructure.Builder
+                        > _presentation;
+
+                        public Builder()
+                        {
+                        }
+
+                        public Builder(global::Netex.NetworkDescription.DestinationDisplay source)
+                        {
+                            if (source is null)
+                            {
+                                throw new global::System.ArgumentNullException(nameof(source));
+                            }
+
+                            Id = source.Id;
+                            FrontText = source.FrontText;
+                            _presentation = source.Presentation;
+                        }
+
+                        public string? Id { get; set; }
+
+                        public global::Netex.NetworkDescription.MultilingualString? FrontText { get; set; }
+
+                        public global::Netex.NetworkDescription.PresentationStructure.Builder? Presentation
+                        {
+                            get => global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.BuilderSlot.GetOrPromote(
+                                ref _presentation,
+                                static source => new global::Netex.NetworkDescription.PresentationStructure.Builder(source)
+                            );
+                            set => _presentation = value;
+                        }
+
+                        public Builder WithId(string? id)
+                        {
+                            Id = id;
+                            return this;
+                        }
+
+                        public Builder WithFrontText(global::Netex.NetworkDescription.MultilingualString? frontText)
+                        {
+                            FrontText = frontText;
+                            return this;
+                        }
+
+                        [global::System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+                        public Builder WithPresentation(global::Netex.NetworkDescription.PresentationStructure.Builder? presentation)
+                        {
+                            _presentation = presentation;
+                            return this;
+                        }
+
+                        public Builder WithPresentation(global::Netex.NetworkDescription.PresentationStructure? presentation)
+                        {
+                            _presentation = presentation;
+                            return this;
+                        }
+
+                        public Builder WithPresentation(global::System.Action<global::Netex.NetworkDescription.PresentationStructure.Builder> configure)
+                        {
+                            if (configure is null)
+                            {
+                                throw new global::System.ArgumentNullException(nameof(configure));
+                            }
+
+                            configure(
+                                global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.BuilderSlot.GetOrInitialize(
+                                    ref _presentation,
+                                    static () => new global::Netex.NetworkDescription.PresentationStructure.Builder(),
+                                    static source => new global::Netex.NetworkDescription.PresentationStructure.Builder(source)
+                                )
+                            );
+                            return this;
+                        }
+                    }
+                }
+            }
+
+            """;
+
+        await Assert
+            .That(NormalizeNewLines(generated.GetText(cancellationToken).ToString()))
+            .IsEqualTo(NormalizeNewLines(expected));
+    }
+
+    [Test]
+    public async Task GlobalNamespaceAndGenericEnclosingPartialClass_EmitsValidPartial(
+        CancellationToken cancellationToken
+    )
+    {
+        const string source = """
+            using MontrealComputerPerformanceClub.EnterpriseBuilderFactory;
+
+            public partial class DataFrame<TEntity>
+            {
+                public required string Id { get; init; }
+                public required TEntity Payload { get; init; }
+
+                [EnterpriseBuilder]
+                public partial class Builder;
+            }
+            """;
+
+        var (outputCompilation, runResult) = RunGenerator(source, cancellationToken);
+
+        await Assert.That(runResult.Diagnostics).IsEmpty();
+        await Assert
+            .That(
+                outputCompilation
+                    .GetDiagnostics(cancellationToken)
+                    .Where(d => d.Severity == DiagnosticSeverity.Error)
+            )
+            .IsEmpty();
+
+        var matchingTrees = runResult
+            .GeneratedTrees.Where(t =>
+                t.FilePath.EndsWith("DataFrame_1.Builder.g.cs", StringComparison.Ordinal)
+            )
+            .ToArray();
+
+        var generated = await Assert.That(matchingTrees).HasSingleItem();
+
+        const string expected = """
+            // <auto-generated/>
+            #nullable enable
+
+            partial class DataFrame<TEntity>
+            {
+                partial class Builder
+                {
+                    public Builder()
+                    {
+                    }
+
+                    public Builder(global::DataFrame<TEntity> source)
+                    {
+                        if (source is null)
+                        {
+                            throw new global::System.ArgumentNullException(nameof(source));
+                        }
+
+                        Id = source.Id;
+                        Payload = source.Payload;
+                    }
+
+                    public string? Id { get; set; }
+
+                    public TEntity? Payload { get; set; }
+
+                    public Builder WithId(string? id)
+                    {
+                        Id = id;
+                        return this;
+                    }
+
+                    public Builder WithPayload(TEntity? payload)
+                    {
+                        Payload = payload;
+                        return this;
+                    }
+                }
+            }
+
+            """;
+
+        await Assert
+            .That(NormalizeNewLines(generated.GetText(cancellationToken).ToString()))
+            .IsEqualTo(NormalizeNewLines(expected));
+    }
+
+    [Test]
+    [Arguments(
+        """
+        using MontrealComputerPerformanceClub.EnterpriseBuilderFactory;
+
+        [EnterpriseBuilder]
+        public partial class TopLevelBuilder;
+        """
+    )]
+    [Arguments(
+        """
+        using MontrealComputerPerformanceClub.EnterpriseBuilderFactory;
+
+        public class NonPartialStopPlace
+        {
+            [EnterpriseBuilder]
+            public partial class Builder;
+        }
+        """
+    )]
+    [Arguments(
+        """
+        using MontrealComputerPerformanceClub.EnterpriseBuilderFactory;
+
+        public partial class StopPlace
+        {
+            [EnterpriseBuilder]
+            public class NonPartialBuilder;
+        }
+        """
+    )]
+    public async Task NonMatchingTargets_DoNotEmitBuilderPartials(
+        string source,
+        CancellationToken cancellationToken
+    )
+    {
+        var (_, runResult) = RunGenerator(source, cancellationToken);
+
+        var builderTrees = runResult.GeneratedTrees.Where(t =>
+            !t.FilePath.EndsWith("EnterpriseBuilderAttribute.g.cs", StringComparison.Ordinal)
+            && !t.FilePath.EndsWith("BuilderSlot.g.cs", StringComparison.Ordinal)
+            && !t.FilePath.EndsWith(
+                "Microsoft.CodeAnalysis.EmbeddedAttribute.cs",
+                StringComparison.Ordinal
+            )
+        );
+
+        await Assert.That(builderTrees).IsEmpty();
+    }
+
+    [Test]
+    public async Task IncrementalPipeline_CachesOutputOnUnrelatedEdits(
+        CancellationToken cancellationToken
+    )
+    {
+        const string initialSource = """
+            using MontrealComputerPerformanceClub.EnterpriseBuilderFactory;
+
+            namespace Netex;
+
+            public partial class Codespace
+            {
+                public required string Id { get; init; }
+                public required string Xmlns { get; init; }
+                public string? XmlnsUrl { get; init; }
+
+                [EnterpriseBuilder]
+                public partial class Builder;
+            }
+            """;
+
+        const string unrelatedSource = "namespace Netex { public class TariffZone { } }";
+
+        var tree1 = CSharpSyntaxTree.ParseText(initialSource, cancellationToken: cancellationToken);
+        var tree2 = CSharpSyntaxTree.ParseText(
+            unrelatedSource,
+            cancellationToken: cancellationToken
+        );
+
+        var compilation = CreateCompilation([tree1, tree2]);
+        var generator = new EnterpriseBuilderGenerator().AsSourceGenerator();
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators: [generator],
+            driverOptions: new GeneratorDriverOptions(
+                IncrementalGeneratorOutputKind.None,
+                trackIncrementalGeneratorSteps: true
+            )
+        );
+
+        driver = driver.RunGenerators(compilation, cancellationToken);
+
+        var updatedCompilation = compilation.ReplaceSyntaxTree(
+            tree2,
+            CSharpSyntaxTree.ParseText(
+                "namespace Netex { public class TariffZone { public string? Name => null; } }",
+                cancellationToken: cancellationToken
+            )
+        );
+
+        driver = driver.RunGenerators(updatedCompilation, cancellationToken);
+        var secondRun = driver.GetRunResult().Results.Single();
+
+        var outputSteps = secondRun.TrackedOutputSteps.Values.SelectMany(steps => steps).ToArray();
+        await Assert.That(outputSteps).IsNotEmpty();
+
+        foreach (var output in outputSteps.SelectMany(s => s.Outputs))
+        {
+            await Assert.That(output.Reason).IsEqualTo(IncrementalStepRunReason.Cached);
+        }
+    }
+
+    private static object? GetUnionSlotValue(FieldInfo slotField, object builderInstance)
+    {
+        var slotStruct = slotField.GetValue(builderInstance)!;
+        var valueProp = slotField.FieldType.GetProperty("Value")!;
+        return valueProp.GetValue(slotStruct);
+    }
+
+    private static (Compilation OutputCompilation, GeneratorDriverRunResult RunResult) RunGenerator(
+        string source,
+        CancellationToken cancellationToken
+    )
+    {
+        var syntaxTree = CSharpSyntaxTree.ParseText(source, cancellationToken: cancellationToken);
+        var compilation = CreateCompilation([syntaxTree]);
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new EnterpriseBuilderGenerator());
+        driver = driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out var outputCompilation,
+            out _,
+            cancellationToken
+        );
+
+        return (outputCompilation, driver.GetRunResult());
+    }
+
+    private static CSharpCompilation CreateCompilation(IEnumerable<SyntaxTree> syntaxTrees)
+    {
+        var trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
+            .Split(Path.PathSeparator)
+            .Select(path => MetadataReference.CreateFromFile(path))
+            .ToImmutableArray();
+
+        return CSharpCompilation.Create(
+            assemblyName: "GeneratorTestAssembly",
+            syntaxTrees: syntaxTrees,
+            references: trustedAssemblies,
+            options: new CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary,
+                nullableContextOptions: NullableContextOptions.Enable
+            )
+        );
+    }
+
+    private static string NormalizeNewLines(string text)
+    {
+        return text.Replace("\r\n", "\n");
+    }
+}

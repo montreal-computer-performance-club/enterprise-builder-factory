@@ -1,5 +1,17 @@
 <Solution>
+  <Folder Name="/Solution Items/">
+    <File Path=".editorconfig" />
+    <File Path="dotnet-tools.json" />
+    <File Path="global.json" />
+  </Folder>
   <Folder Name="/src/">
+    <File Path="src\Directory.Build.props" />
+    <File Path="src\Directory.Packages.props" />
     <Project Path="src/MontrealComputerPerformanceClub.EnterpriseBuilderFactory/MontrealComputerPerformanceClub.EnterpriseBuilderFactory.csproj" />
+  </Folder>
+  <Folder Name="/src/tests/">
+    <File Path="src\tests\Directory.Build.props" />
+    <File Path="src\tests\Directory.Packages.props" />
+    <Project Path="src/tests/MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests/MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests.csproj" />
   </Folder>
 </Solution>
