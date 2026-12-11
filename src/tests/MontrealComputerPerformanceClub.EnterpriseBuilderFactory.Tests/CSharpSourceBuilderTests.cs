@@ -1,4 +1,5 @@
 using System.Globalization;
+using MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator;
 
 namespace MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests;
 

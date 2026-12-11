@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator;
 using MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests.Netex;
 
 namespace MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests;
@@ -284,7 +285,16 @@ public class EnterpriseBuilderGeneratorTests
         await Assert
             .That(builder.Weighting)
             .IsEqualTo(InterchangeWeightingEnumeration.PreferredInterchange);
-        await Assert.That(builder.Quays).IsSameReferenceAs(existingStopPlace.Quays);
+        var quaysField = typeof(StopPlace.Builder).GetField(
+            "_quays",
+            BindingFlags.NonPublic | BindingFlags.Instance
+        )!;
+        await Assert
+            .That(GetUnionSlotValue(quaysField, builder))
+            .IsSameReferenceAs(existingStopPlace.Quays);
+        await Assert.That(builder.Quays!.Count).IsEqualTo(1);
+        await Assert.That(builder.Quays[0].Id).IsEqualTo("STM:Quay:Berri-Orange-Montmorency");
+        await Assert.That(builder.Quays[0].CompassBearing).IsEqualTo(330.5f);
 
         // Mutated values reflect fluent overrides while leaving original immutable model untouched
         await Assert.That(builder.Version).IsEqualTo("4");
@@ -469,9 +479,9 @@ public class EnterpriseBuilderGeneratorTests
             {
                 partial class DestinationDisplay
                 {
-                    partial class Builder
+                    partial class Builder : global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Infrastructure.IEnterpriseBuilder<global::Netex.NetworkDescription.DestinationDisplay, global::Netex.NetworkDescription.DestinationDisplay.Builder>
                     {
-                        private global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.BuilderSlot<
+                        private global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Infrastructure.BuilderSlot<
                             global::Netex.NetworkDescription.PresentationStructure,
                             global::Netex.NetworkDescription.PresentationStructure.Builder
                         > _presentation;
@@ -498,10 +508,7 @@ public class EnterpriseBuilderGeneratorTests
 
                         public global::Netex.NetworkDescription.PresentationStructure.Builder? Presentation
                         {
-                            get => global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.BuilderSlot.GetOrPromote(
-                                ref _presentation,
-                                static source => new global::Netex.NetworkDescription.PresentationStructure.Builder(source)
-                            );
+                            get => global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Infrastructure.BuilderSlot.GetOrPromote(ref _presentation);
                             set => _presentation = value;
                         }
 
@@ -538,13 +545,19 @@ public class EnterpriseBuilderGeneratorTests
                             }
 
                             configure(
-                                global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.BuilderSlot.GetOrInitialize(
-                                    ref _presentation,
-                                    static () => new global::Netex.NetworkDescription.PresentationStructure.Builder(),
-                                    static source => new global::Netex.NetworkDescription.PresentationStructure.Builder(source)
-                                )
+                                global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Infrastructure.BuilderSlot.GetOrInitialize(ref _presentation)
                             );
                             return this;
+                        }
+
+                        static Builder global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Infrastructure.IEnterpriseBuilder<global::Netex.NetworkDescription.DestinationDisplay, global::Netex.NetworkDescription.DestinationDisplay.Builder>.Create()
+                        {
+                            return new Builder();
+                        }
+
+                        static Builder global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Infrastructure.IEnterpriseBuilder<global::Netex.NetworkDescription.DestinationDisplay, global::Netex.NetworkDescription.DestinationDisplay.Builder>.Create(global::Netex.NetworkDescription.DestinationDisplay source)
+                        {
+                            return new Builder(source);
                         }
                     }
                 }
@@ -600,7 +613,7 @@ public class EnterpriseBuilderGeneratorTests
 
             partial class DataFrame<TEntity>
             {
-                partial class Builder
+                partial class Builder : global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Infrastructure.IEnterpriseBuilder<global::DataFrame<TEntity>, global::DataFrame<TEntity>.Builder>
                 {
                     public Builder()
                     {
@@ -631,6 +644,16 @@ public class EnterpriseBuilderGeneratorTests
                     {
                         Payload = payload;
                         return this;
+                    }
+
+                    static Builder global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Infrastructure.IEnterpriseBuilder<global::DataFrame<TEntity>, global::DataFrame<TEntity>.Builder>.Create()
+                    {
+                        return new Builder();
+                    }
+
+                    static Builder global::MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Infrastructure.IEnterpriseBuilder<global::DataFrame<TEntity>, global::DataFrame<TEntity>.Builder>.Create(global::DataFrame<TEntity> source)
+                    {
+                        return new Builder(source);
                     }
                 }
             }
@@ -680,16 +703,7 @@ public class EnterpriseBuilderGeneratorTests
     {
         var (_, runResult) = RunGenerator(source, cancellationToken);
 
-        var builderTrees = runResult.GeneratedTrees.Where(t =>
-            !t.FilePath.EndsWith("EnterpriseBuilderAttribute.g.cs", StringComparison.Ordinal)
-            && !t.FilePath.EndsWith("BuilderSlot.g.cs", StringComparison.Ordinal)
-            && !t.FilePath.EndsWith(
-                "Microsoft.CodeAnalysis.EmbeddedAttribute.cs",
-                StringComparison.Ordinal
-            )
-        );
-
-        await Assert.That(builderTrees).IsEmpty();
+        await Assert.That(runResult.GeneratedTrees).IsEmpty();
     }
 
     [Test]
@@ -754,6 +768,146 @@ public class EnterpriseBuilderGeneratorTests
         }
     }
 
+    [Test]
+    public async Task CrossAssemblyConsumer_WithoutGenerator_UsesSharedRuntimeExtensionsAndFastPath(
+        CancellationToken cancellationToken
+    )
+    {
+        const string modelsSource = """
+            using System.Collections.Generic;
+            using MontrealComputerPerformanceClub.EnterpriseBuilderFactory;
+
+            namespace Netex.Models;
+
+            public partial class Quay
+            {
+                public string? Id { get; init; }
+
+                [EnterpriseBuilder]
+                public partial class Builder
+                {
+                    internal Builder()
+                    {
+                        Id = "created-via-delegate";
+                    }
+                }
+            }
+
+            public partial class StopPlace
+            {
+                public IReadOnlyList<Quay>? Quays { get; init; }
+                public IReadOnlyDictionary<string, Quay>? QuaysByCode { get; init; }
+
+                [EnterpriseBuilder]
+                public partial class Builder;
+            }
+            """;
+
+        var (modelsCompilation, modelsRunResult) = RunGenerator(modelsSource, cancellationToken);
+        await Assert.That(modelsRunResult.Diagnostics).IsEmpty();
+        await Assert
+            .That(
+                modelsCompilation
+                    .GetDiagnostics(cancellationToken)
+                    .Where(d => d.Severity == DiagnosticSeverity.Error)
+            )
+            .IsEmpty();
+
+        using var modelsPeStream = new MemoryStream();
+        var modelsEmit = modelsCompilation.Emit(
+            modelsPeStream,
+            cancellationToken: cancellationToken
+        );
+        await Assert.That(modelsEmit.Success).IsTrue();
+        modelsPeStream.Position = 0;
+
+        // Consumer assembly (e.g. ASP.NET app) does NOT run the source generator and does NOT even need
+        // 'using MontrealComputerPerformanceClub.EnterpriseBuilderFactory;' to invoke .Add(...) / .With(...)
+        // directly on the concrete builder collections.
+        const string consumerSource = """
+            using Netex.Models;
+
+            namespace Sample.WebApp;
+
+            public static class StopPlaceEndpoints
+            {
+                public static (string? ListFirstId, string? ListAddedDefaultId, string? DictKeyId) BuildSample()
+                {
+                    var builder = new StopPlace.Builder()
+                        .WithQuays(q => q
+                            .Add(x => x.WithId("STM:Quay:1"))
+                            .Add(_ => { })
+                            .With(0, x => x.WithId("STM:Quay:1-UPDATED")))
+                        .WithQuaysByCode(d => d
+                            .With("Q1", x => { }));
+
+                    return (
+                        builder.Quays![0].Id,
+                        builder.Quays[1].Id,
+                        builder.QuaysByCode!["Q1"].Id
+                    );
+                }
+            }
+            """;
+
+        var consumerTree = CSharpSyntaxTree.ParseText(
+            consumerSource,
+            cancellationToken: cancellationToken
+        );
+        var consumerCompilation = CSharpCompilation.Create(
+            assemblyName: "Sample.WebApp",
+            syntaxTrees: [consumerTree],
+            references:
+            [
+                .. GetBaseMetadataReferences(),
+                MetadataReference.CreateFromImage(modelsPeStream.ToArray()),
+            ],
+            options: new CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary,
+                nullableContextOptions: NullableContextOptions.Enable
+            )
+        );
+
+        await Assert
+            .That(
+                consumerCompilation
+                    .GetDiagnostics(cancellationToken)
+                    .Where(d => d.Severity == DiagnosticSeverity.Error)
+            )
+            .IsEmpty();
+
+        using var consumerPeStream = new MemoryStream();
+        var consumerEmit = consumerCompilation.Emit(
+            consumerPeStream,
+            cancellationToken: cancellationToken
+        );
+        await Assert.That(consumerEmit.Success).IsTrue();
+
+        var loadContext = new System.Runtime.Loader.AssemblyLoadContext(
+            "CrossAssemblyTest",
+            isCollectible: true
+        );
+        try
+        {
+            modelsPeStream.Position = 0;
+            consumerPeStream.Position = 0;
+            _ = loadContext.LoadFromStream(modelsPeStream);
+            var consumerAssembly = loadContext.LoadFromStream(consumerPeStream);
+            var buildSample = consumerAssembly
+                .GetType("Sample.WebApp.StopPlaceEndpoints")!
+                .GetMethod("BuildSample")!;
+            var result = ((string?, string?, string?))buildSample.Invoke(null, null)!;
+
+            await Assert.That(result.Item1).IsEqualTo("STM:Quay:1-UPDATED");
+            await Assert.That(result.Item2).IsEqualTo("created-via-delegate");
+            await Assert.That(result.Item3).IsEqualTo("created-via-delegate");
+        }
+        finally
+        {
+            loadContext.Unload();
+        }
+    }
+
     private static object? GetUnionSlotValue(FieldInfo slotField, object builderInstance)
     {
         var slotStruct = slotField.GetValue(builderInstance)!;
@@ -782,20 +936,25 @@ public class EnterpriseBuilderGeneratorTests
 
     private static CSharpCompilation CreateCompilation(IEnumerable<SyntaxTree> syntaxTrees)
     {
-        var trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
-            .Split(Path.PathSeparator)
-            .Select(path => MetadataReference.CreateFromFile(path))
-            .ToImmutableArray();
-
         return CSharpCompilation.Create(
             assemblyName: "GeneratorTestAssembly",
             syntaxTrees: syntaxTrees,
-            references: trustedAssemblies,
+            references: GetBaseMetadataReferences(),
             options: new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
                 nullableContextOptions: NullableContextOptions.Enable
             )
         );
+    }
+
+    private static ImmutableArray<PortableExecutableReference> GetBaseMetadataReferences()
+    {
+        var paths = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
+            .Split(Path.PathSeparator)
+            .ToHashSet(StringComparer.Ordinal);
+        paths.Add(typeof(EnterpriseBuilderAttribute).Assembly.Location);
+
+        return [.. paths.Select(static path => MetadataReference.CreateFromFile(path))];
     }
 
     private static string NormalizeNewLines(string text)

@@ -1,26 +1,31 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
-    <IsRoslynComponent>true</IsRoslynComponent>
-    <IncludeBuildOutput>false</IncludeBuildOutput>
-  </PropertyGroup>
-
   <ItemGroup>
     <InternalsVisibleTo Include="MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Bcl.HashCode" />
-    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <None
-      Include="$(OutputPath)/$(AssemblyName).dll"
-      Pack="true"
-      PackagePath="analyzers/dotnet/cs"
-      Visible="false"
+    <ProjectReference
+      Include="..\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator.csproj"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
     />
   </ItemGroup>
+
+  <Target Name="PackGeneratorAnalyzer" BeforeTargets="_GetPackageFiles">
+    <MSBuild
+      Projects="..\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator.csproj"
+      Targets="GetTargetPath"
+      Properties="Configuration=$(Configuration)"
+    >
+      <Output TaskParameter="TargetOutputs" ItemName="_GeneratorTargetPath" />
+    </MSBuild>
+    <ItemGroup>
+      <None
+        Include="@(_GeneratorTargetPath)"
+        Pack="true"
+        PackagePath="analyzers/dotnet/cs"
+        Visible="false"
+      />
+    </ItemGroup>
+  </Target>
 </Project>

@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 
-namespace MontrealComputerPerformanceClub.EnterpriseBuilderFactory;
+namespace MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator;
 
 internal sealed class CSharpSourceBuilder(int capacity)
 {

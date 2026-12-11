@@ -5,8 +5,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\MontrealComputerPerformanceClub.EnterpriseBuilderFactory\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.csproj" />
     <ProjectReference
-      Include="..\..\MontrealComputerPerformanceClub.EnterpriseBuilderFactory\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.csproj"
+      Include="..\..\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator.csproj"
       OutputItemType="Analyzer"
       ReferenceOutputAssembly="true"
     />
