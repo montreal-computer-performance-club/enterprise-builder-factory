@@ -2,7 +2,7 @@ using System.Collections;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Reflection;
-using MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests.Netex;
+using MontrealComputerPerformanceClub.Transmodel.Netex;
 
 namespace MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests;
 

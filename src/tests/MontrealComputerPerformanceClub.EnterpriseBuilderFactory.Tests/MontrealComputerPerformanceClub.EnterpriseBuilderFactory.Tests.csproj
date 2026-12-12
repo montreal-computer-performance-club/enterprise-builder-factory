@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\MontrealComputerPerformanceClub.EnterpriseBuilderFactory\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.csproj" />
+    <ProjectReference Include="..\..\examples\MontrealComputerPerformanceClub.Transmodel.Netex\MontrealComputerPerformanceClub.Transmodel.Netex.csproj" />
     <ProjectReference
       Include="..\..\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator.csproj"
       OutputItemType="Analyzer"

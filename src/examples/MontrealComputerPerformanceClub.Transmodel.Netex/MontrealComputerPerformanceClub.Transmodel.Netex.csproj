@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\..\MontrealComputerPerformanceClub.EnterpriseBuilderFactory\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.csproj" />
+    <ProjectReference
+      Include="..\..\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator\MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+    />
+  </ItemGroup>
+</Project>

@@ -3,6 +3,7 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Reflection;
 using MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests.Netex;
+using MontrealComputerPerformanceClub.Transmodel.Netex;
 
 namespace MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests;
 
@@ -513,6 +514,44 @@ public class BuildTests
         await Assert.That(activity.Operator!.Name).IsEqualTo("Société de transport de Montréal");
     }
 
+    [Test]
+    public async Task Build_GroupThatTwoBranchesOfTheModelShare_IsBuiltOnBothAndReadThroughItsInterface()
+    {
+        // A stop place is a site and a quay is a component of one, yet the schema gives both the
+        // same group of properties
+        var stop = new StopPlace.Builder()
+            .WithId("STM:StopPlace:Lionel-Groulx")
+            .WithName(new MultilingualString("Station Lionel-Groulx", "fr-CA"))
+            .WithTransportMode(AllPublicTransportModesEnumeration.Metro)
+            .WithQuays(quays =>
+                quays
+                    .Add(q =>
+                        q.WithId("STM:Quay:LG-1")
+                            .WithName(new MultilingualString("Quai 1", "fr-CA"))
+                            .WithTransportMode(AllPublicTransportModesEnumeration.Metro)
+                    )
+                    .Add(q =>
+                        q.WithId("STM:Quay:LG-Bus")
+                            .WithName(new MultilingualString("Terminus", "fr-CA"))
+                            .WithTransportMode(AllPublicTransportModesEnumeration.Bus)
+                    )
+            )
+            .Build();
+
+        IStopPlaceComponentPropertyGroup[] components = [stop, .. stop.Quays];
+
+        await Assert
+            .That(components.Select(component => component.TransportMode))
+            .IsEquivalentTo(
+                new AllPublicTransportModesEnumeration?[]
+                {
+                    AllPublicTransportModesEnumeration.Metro,
+                    AllPublicTransportModesEnumeration.Metro,
+                    AllPublicTransportModesEnumeration.Bus,
+                }
+            );
+    }
+
     private static VehicleActivity CreateVehicleActivity()
     {
         return new VehicleActivity
@@ -537,7 +576,7 @@ public class BuildTests
             Id = "STM:Line:2",
             Version = "2026.12",
             Name = new MultilingualString("Ligne 2 - Orange", "fr-CA"),
-            TransportMode = AllVehicleModesOfTransportEnumeration.Metro,
+            TransportMode = AllPublicTransportModesEnumeration.Metro,
             PublicCode = "2",
             Monitored = true,
             Presentation = new PresentationStructure { Colour = "EF8122", TextColour = "FFFFFF" },

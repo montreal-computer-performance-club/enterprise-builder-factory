@@ -3,7 +3,7 @@ using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator;
-using MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests.Netex;
+using MontrealComputerPerformanceClub.Transmodel.Netex;
 
 namespace MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Tests;
 
@@ -21,7 +21,7 @@ public class EnterpriseBuilderGeneratorTests
             .WithDataSourceRef("STM:DataSource:GTFS")
             .WithName(new MultilingualString("Ligne 2 - Orange", "fr-CA"))
             .WithShortName(new MultilingualString("Orange", "fr-CA"))
-            .WithTransportMode(AllVehicleModesOfTransportEnumeration.Metro)
+            .WithTransportMode(AllPublicTransportModesEnumeration.Metro)
             .WithPublicCode("2")
             .WithAuthorityRef("ARTM:Authority:1")
             .WithOperatorRef("STM:Operator:1")
@@ -41,7 +41,7 @@ public class EnterpriseBuilderGeneratorTests
             .IsEqualTo(new MultilingualString("Ligne 2 - Orange", "fr-CA"));
         await Assert
             .That(builder.TransportMode)
-            .IsEqualTo(AllVehicleModesOfTransportEnumeration.Metro);
+            .IsEqualTo(AllPublicTransportModesEnumeration.Metro);
         await Assert.That(builder.PublicCode).IsEqualTo("2");
         await Assert.That(builder.LineType).IsEqualTo(LineTypeEnumeration.Urban);
         await Assert.That(builder.Monitored).IsTrue();
@@ -254,7 +254,7 @@ public class EnterpriseBuilderGeneratorTests
             CrossRoad = new MultilingualString("Rue Sainte-Catherine Est", "fr-CA"),
             Presentation = new PresentationStructure { Colour = "EF8122" },
             TopographicPlaceRef = "QC:TopographicPlace:Montreal",
-            SiteType = SiteTypeEnumeration.Metro,
+            SiteType = SiteTypeEnumeration.Transport,
             AtCentre = true,
             PublicCode = "BERRI",
             StopPlaceType = StopTypeEnumeration.MetroStation,
@@ -277,7 +277,7 @@ public class EnterpriseBuilderGeneratorTests
         await Assert.That(builder.CrossRoad).IsEqualTo(existingStopPlace.CrossRoad);
         await Assert.That(builder.Presentation?.Colour).IsEqualTo("EF8122");
         await Assert.That(builder.TopographicPlaceRef).IsEqualTo("QC:TopographicPlace:Montreal");
-        await Assert.That(builder.SiteType).IsEqualTo(SiteTypeEnumeration.Metro);
+        await Assert.That(builder.SiteType).IsEqualTo(SiteTypeEnumeration.Transport);
         await Assert.That(builder.AtCentre).IsTrue();
         await Assert.That(builder.PublicCode).IsEqualTo("BERRI");
         await Assert.That(builder.StopPlaceType).IsEqualTo(StopTypeEnumeration.MetroStation);
@@ -309,7 +309,7 @@ public class EnterpriseBuilderGeneratorTests
             Version = "1",
             DepartureTime = new TimeOnly(7, 42),
             JourneyDuration = TimeSpan.FromMinutes(53),
-            DayOffset = 0,
+            DepartureDayOffset = 0,
             LineRef = "EXO:Line:13-MontSaintHilaire",
             OperatorRef = "EXO:Operator:1",
             DirectionType = DirectionTypeEnumeration.Inbound,
@@ -344,7 +344,7 @@ public class EnterpriseBuilderGeneratorTests
             .WithName(new MultilingualString("Station Berri-UQAM", "fr-CA"))
             .WithCrossRoad(new MultilingualString("Rue Sainte-Catherine Est", "fr-CA"))
             .WithTopographicPlaceRef("QC:TopographicPlace:Montreal")
-            .WithSiteType(SiteTypeEnumeration.Metro)
+            .WithSiteType(SiteTypeEnumeration.Transport)
             .WithAtCentre(true)
             .WithPublicCode("BERRI")
             .WithStopPlaceType(StopTypeEnumeration.MetroStation)
@@ -373,13 +373,11 @@ public class EnterpriseBuilderGeneratorTests
     {
         var nullabilityContext = new NullabilityInfoContext();
 
-        // Required non-nullable reference types on ServiceJourney / StopPlace become Nullable on Builder
-        var lineRefProp = typeof(ServiceJourney.Builder).GetProperty(
-            nameof(ServiceJourney.LineRef)
-        )!;
+        // Required and non-nullable reference types on Line / StopPlace become Nullable on Builder
+        var nameProp = typeof(Line.Builder).GetProperty(nameof(Line.Name))!;
         var quaysProp = typeof(StopPlace.Builder).GetProperty(nameof(StopPlace.Quays))!;
         await Assert
-            .That(nullabilityContext.Create(lineRefProp).ReadState)
+            .That(nullabilityContext.Create(nameProp).ReadState)
             .IsEqualTo(NullabilityState.Nullable);
         await Assert
             .That(nullabilityContext.Create(quaysProp).ReadState)
@@ -395,26 +393,36 @@ public class EnterpriseBuilderGeneratorTests
             .IsEqualTo(NullabilityState.Nullable);
 
         // Non-nullable value types remain non-nullable (not Nullable<T>)
-        var departureTimeProp = typeof(ServiceJourney.Builder).GetProperty(
-            nameof(ServiceJourney.DepartureTime)
+        var timestampProp = typeof(PublicationDelivery.Builder).GetProperty(
+            nameof(PublicationDelivery.PublicationTimestamp)
         )!;
-        var dayOffsetProp = typeof(ServiceJourney.Builder).GetProperty(
-            nameof(ServiceJourney.DayOffset)
+        var dayOffsetProp = typeof(TimetabledPassingTime.Builder).GetProperty(
+            nameof(TimetabledPassingTime.DepartureDayOffset)
         )!;
-        var directionTypeProp = typeof(ServiceJourney.Builder).GetProperty(
-            nameof(ServiceJourney.DirectionType)
+        var restrictedLineProp = typeof(Line.Builder).GetProperty(nameof(Line.RestrictedLine))!;
+        var mobilityProp = typeof(AccessibilityAssessment.Builder).GetProperty(
+            nameof(AccessibilityAssessment.MobilityImpairedAccess)
         )!;
-        await Assert.That(departureTimeProp.PropertyType).IsEqualTo(typeof(TimeOnly));
+        await Assert.That(timestampProp.PropertyType).IsEqualTo(typeof(DateTimeOffset));
         await Assert.That(dayOffsetProp.PropertyType).IsEqualTo(typeof(int));
-        await Assert
-            .That(directionTypeProp.PropertyType)
-            .IsEqualTo(typeof(DirectionTypeEnumeration));
+        await Assert.That(restrictedLineProp.PropertyType).IsEqualTo(typeof(bool));
+        await Assert.That(mobilityProp.PropertyType).IsEqualTo(typeof(LimitationStatusEnumeration));
 
         // Already-nullable value types remain Nullable<T>
         var durationProp = typeof(ServiceJourney.Builder).GetProperty(
             nameof(ServiceJourney.JourneyDuration)
         )!;
+        var departureTimeProp = typeof(ServiceJourney.Builder).GetProperty(
+            nameof(ServiceJourney.DepartureTime)
+        )!;
+        var directionTypeProp = typeof(ServiceJourney.Builder).GetProperty(
+            nameof(ServiceJourney.DirectionType)
+        )!;
         await Assert.That(durationProp.PropertyType).IsEqualTo(typeof(TimeSpan?));
+        await Assert.That(departureTimeProp.PropertyType).IsEqualTo(typeof(TimeOnly?));
+        await Assert
+            .That(directionTypeProp.PropertyType)
+            .IsEqualTo(typeof(DirectionTypeEnumeration?));
     }
 
     [Test]
