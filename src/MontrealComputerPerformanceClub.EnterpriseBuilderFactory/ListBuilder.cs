@@ -1,4 +1,5 @@
 using System.Collections;
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Infrastructure;
 
@@ -8,6 +9,10 @@ namespace MontrealComputerPerformanceClub.EnterpriseBuilderFactory;
 public sealed class ListBuilder<T> : IList<T>, IReadOnlyList<T>
 {
     private readonly List<T> _items;
+
+    // The collection this builder is known to equal: the one it was promoted from, or the last one
+    // it built. Any mutation clears it.
+    private object? _built;
 
     public ListBuilder()
     {
@@ -47,29 +52,58 @@ public sealed class ListBuilder<T> : IList<T>, IReadOnlyList<T>
     public T this[int index]
     {
         get { return _items[index]; }
-        set { _items[index] = value; }
+        set
+        {
+            _items[index] = value;
+            _built = null;
+        }
+    }
+
+    internal static ListBuilder<T> Promote(IEnumerable<T> source)
+    {
+        return new ListBuilder<T>(source) { _built = source };
     }
 
     public ListBuilder<T> Add(T item)
     {
         _items.Add(item);
+        _built = null;
         return this;
     }
 
     void ICollection<T>.Add(T item)
     {
         _items.Add(item);
+        _built = null;
     }
 
     public ListBuilder<T> With(int index, T value)
     {
         _items[index] = value;
+        _built = null;
         return this;
+    }
+
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public TCollection Build<TCollection>(Func<T[], TCollection> create)
+        where TCollection : notnull
+    {
+        ArgumentNullException.ThrowIfNull(create);
+
+        if (_built is TCollection built)
+        {
+            return built;
+        }
+
+        var result = create(_items.ToArray());
+        _built = result;
+        return result;
     }
 
     public void Clear()
     {
         _items.Clear();
+        _built = null;
     }
 
     public bool Contains(T item)
@@ -90,16 +124,24 @@ public sealed class ListBuilder<T> : IList<T>, IReadOnlyList<T>
     public void Insert(int index, T item)
     {
         _items.Insert(index, item);
+        _built = null;
     }
 
     public bool Remove(T item)
     {
-        return _items.Remove(item);
+        if (!_items.Remove(item))
+        {
+            return false;
+        }
+
+        _built = null;
+        return true;
     }
 
     public void RemoveAt(int index)
     {
         _items.RemoveAt(index);
+        _built = null;
     }
 
     public IEnumerator<T> GetEnumerator()
@@ -119,6 +161,14 @@ public sealed class ListBuilder<TSource, TBuilder> : IList<TBuilder>, IReadOnlyL
     where TBuilder : class, IEnterpriseBuilder<TSource, TBuilder>
 {
     private readonly List<BuilderSlot<TSource, TBuilder>> _items;
+
+    // The collection this builder is known to equal, as long as every element builder in it still
+    // builds the source it was promoted from: the collection it was promoted from, or the last one
+    // it built. Adding, removing or replacing an element clears it.
+    private object? _built;
+
+    // The source each element builder was promoted from since _built was last known to be current.
+    private Dictionary<TBuilder, TSource>? _promoted;
 
     public ListBuilder()
     {
@@ -177,19 +227,30 @@ public sealed class ListBuilder<TSource, TBuilder> : IList<TBuilder>, IReadOnlyL
     public TBuilder this[int index]
     {
         get { return PromoteAt(index); }
-        set { _items[index] = value; }
+        set
+        {
+            _items[index] = value;
+            _built = null;
+        }
+    }
+
+    internal static ListBuilder<TSource, TBuilder> Promote(IEnumerable<TSource> source)
+    {
+        return new ListBuilder<TSource, TBuilder>(source) { _built = source };
     }
 
     [OverloadResolutionPriority(1)]
     public ListBuilder<TSource, TBuilder> Add(TBuilder item)
     {
         _items.Add(item);
+        _built = null;
         return this;
     }
 
     public ListBuilder<TSource, TBuilder> Add(TSource item)
     {
         _items.Add(item);
+        _built = null;
         return this;
     }
 
@@ -199,6 +260,7 @@ public sealed class ListBuilder<TSource, TBuilder> : IList<TBuilder>, IReadOnlyL
 
         var created = TBuilder.Create();
         _items.Add(created);
+        _built = null;
         configure(created);
         return this;
     }
@@ -206,18 +268,21 @@ public sealed class ListBuilder<TSource, TBuilder> : IList<TBuilder>, IReadOnlyL
     void ICollection<TBuilder>.Add(TBuilder item)
     {
         _items.Add(item);
+        _built = null;
     }
 
     [OverloadResolutionPriority(1)]
     public ListBuilder<TSource, TBuilder> With(int index, TBuilder value)
     {
         _items[index] = value;
+        _built = null;
         return this;
     }
 
     public ListBuilder<TSource, TBuilder> With(int index, TSource value)
     {
         _items[index] = value;
+        _built = null;
         return this;
     }
 
@@ -237,21 +302,71 @@ public sealed class ListBuilder<TSource, TBuilder> : IList<TBuilder>, IReadOnlyL
                 configure(builder);
                 return this;
             case TSource source:
-                var promoted = TBuilder.Create(source);
-                _items[index] = promoted;
-                configure(promoted);
+                configure(Promote(index, source));
                 return this;
             case null:
                 var created = TBuilder.Create();
                 _items[index] = created;
+                _built = null;
                 configure(created);
                 return this;
         }
     }
 
+    // Builds every element builder and puts the source it built back in its place, so the element
+    // builders this list handed out are detached from it once it returns. Returns the collection
+    // built last time when no element changed since.
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public TCollection Build<TCollection>(Func<TSource[], TCollection> create)
+        where TCollection : notnull
+    {
+        ArgumentNullException.ThrowIfNull(create);
+
+        for (var i = 0; i < _items.Count; i++)
+        {
+            if (_items[i] is not TBuilder builder)
+            {
+                continue;
+            }
+
+            var element = builder.Build();
+            _items[i] = element;
+
+            if (
+                _built is not null
+                && !(
+                    _promoted is not null
+                    && _promoted.TryGetValue(builder, out var original)
+                    && ReferenceEquals(original, element)
+                )
+            )
+            {
+                _built = null;
+            }
+        }
+
+        _promoted?.Clear();
+
+        if (_built is TCollection built)
+        {
+            return built;
+        }
+
+        var elements = new TSource[_items.Count];
+        for (var i = 0; i < elements.Length; i++)
+        {
+            elements[i] = _items[i] is TSource source ? source : null!;
+        }
+
+        var result = create(elements);
+        _built = result;
+        return result;
+    }
+
     public void Clear()
     {
         _items.Clear();
+        _built = null;
     }
 
     public bool Contains(TBuilder? item)
@@ -294,6 +409,7 @@ public sealed class ListBuilder<TSource, TBuilder> : IList<TBuilder>, IReadOnlyL
     public void Insert(int index, TBuilder item)
     {
         _items.Insert(index, item);
+        _built = null;
     }
 
     public bool Remove(TBuilder? item)
@@ -305,12 +421,14 @@ public sealed class ListBuilder<TSource, TBuilder> : IList<TBuilder>, IReadOnlyL
         }
 
         _items.RemoveAt(index);
+        _built = null;
         return true;
     }
 
     public void RemoveAt(int index)
     {
         _items.RemoveAt(index);
+        _built = null;
     }
 
     public IEnumerator<TBuilder> GetEnumerator()
@@ -334,11 +452,23 @@ public sealed class ListBuilder<TSource, TBuilder> : IList<TBuilder>, IReadOnlyL
             case TBuilder builder:
                 return builder;
             case TSource source:
-                var promoted = TBuilder.Create(source);
-                _items[index] = promoted;
-                return promoted;
+                return Promote(index, source);
             case null:
                 return null!;
         }
+    }
+
+    private TBuilder Promote(int index, TSource source)
+    {
+        var promoted = TBuilder.Create(source);
+        _items[index] = promoted;
+
+        if (_built is not null)
+        {
+            _promoted ??= new Dictionary<TBuilder, TSource>(ReferenceEqualityComparer.Instance);
+            _promoted.Add(promoted, source);
+        }
+
+        return promoted;
     }
 }

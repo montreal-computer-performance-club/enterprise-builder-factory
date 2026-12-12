@@ -1,4 +1,5 @@
 using System.Collections;
+using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Infrastructure;
@@ -16,6 +17,10 @@ public sealed class DictionaryBuilder<TKey, TValue>
     where TKey : notnull
 {
     private readonly Dictionary<TKey, TValue> _entries;
+
+    // The collection this builder is known to equal: the one it was promoted from, or the last one
+    // it built. Any mutation clears it.
+    private object? _built;
 
     public DictionaryBuilder()
         : this(comparer: null) { }
@@ -91,34 +96,69 @@ public sealed class DictionaryBuilder<TKey, TValue>
     public TValue this[TKey key]
     {
         get { return _entries[key]; }
-        set { _entries[key] = value; }
+        set
+        {
+            _entries[key] = value;
+            _built = null;
+        }
+    }
+
+    internal static DictionaryBuilder<TKey, TValue> Promote(
+        IEnumerable<KeyValuePair<TKey, TValue>> source,
+        IEqualityComparer<TKey>? comparer
+    )
+    {
+        return new DictionaryBuilder<TKey, TValue>(source, comparer) { _built = source };
     }
 
     public DictionaryBuilder<TKey, TValue> Add(TKey key, TValue value)
     {
         _entries.Add(key, value);
+        _built = null;
         return this;
     }
 
     void IDictionary<TKey, TValue>.Add(TKey key, TValue value)
     {
         _entries.Add(key, value);
+        _built = null;
     }
 
     public void Add(KeyValuePair<TKey, TValue> item)
     {
         ((ICollection<KeyValuePair<TKey, TValue>>)_entries).Add(item);
+        _built = null;
     }
 
     public DictionaryBuilder<TKey, TValue> With(TKey key, TValue value)
     {
         _entries[key] = value;
+        _built = null;
         return this;
+    }
+
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public TCollection Build<TCollection>(
+        Func<KeyValuePair<TKey, TValue>[], IEqualityComparer<TKey>, TCollection> create
+    )
+        where TCollection : notnull
+    {
+        ArgumentNullException.ThrowIfNull(create);
+
+        if (_built is TCollection built)
+        {
+            return built;
+        }
+
+        var result = create([.. _entries], _entries.Comparer);
+        _built = result;
+        return result;
     }
 
     public void Clear()
     {
         _entries.Clear();
+        _built = null;
     }
 
     public bool Contains(KeyValuePair<TKey, TValue> item)
@@ -138,12 +178,24 @@ public sealed class DictionaryBuilder<TKey, TValue>
 
     public bool Remove(TKey key)
     {
-        return _entries.Remove(key);
+        if (!_entries.Remove(key))
+        {
+            return false;
+        }
+
+        _built = null;
+        return true;
     }
 
     public bool Remove(KeyValuePair<TKey, TValue> item)
     {
-        return ((ICollection<KeyValuePair<TKey, TValue>>)_entries).Remove(item);
+        if (!((ICollection<KeyValuePair<TKey, TValue>>)_entries).Remove(item))
+        {
+            return false;
+        }
+
+        _built = null;
+        return true;
     }
 
     public bool TryGetValue(TKey key, out TValue value)
@@ -176,6 +228,14 @@ public sealed class DictionaryBuilder<TKey, TSource, TBuilder>
 {
     private readonly Dictionary<TKey, BuilderSlot<TSource, TBuilder>> _entries;
     private bool _hasUnpromotedEntries;
+
+    // The collection this builder is known to equal, as long as every value builder in it still
+    // builds the source it was promoted from: the collection it was promoted from, or the last one
+    // it built. Adding, removing or replacing an entry clears it.
+    private object? _built;
+
+    // The source each value builder was promoted from since _built was last known to be current.
+    private Dictionary<TBuilder, TSource>? _promoted;
 
     public DictionaryBuilder()
         : this(comparer: null) { }
@@ -263,13 +323,26 @@ public sealed class DictionaryBuilder<TKey, TSource, TBuilder>
             var slot = _entries[key];
             return PromoteSlot(key, slot);
         }
-        set { _entries[key] = value; }
+        set
+        {
+            _entries[key] = value;
+            _built = null;
+        }
+    }
+
+    internal static DictionaryBuilder<TKey, TSource, TBuilder> Promote(
+        IEnumerable<KeyValuePair<TKey, TSource>> source,
+        IEqualityComparer<TKey>? comparer
+    )
+    {
+        return new DictionaryBuilder<TKey, TSource, TBuilder>(source, comparer) { _built = source };
     }
 
     [OverloadResolutionPriority(1)]
     public DictionaryBuilder<TKey, TSource, TBuilder> Add(TKey key, TBuilder value)
     {
         _entries.Add(key, value);
+        _built = null;
         return this;
     }
 
@@ -277,12 +350,14 @@ public sealed class DictionaryBuilder<TKey, TSource, TBuilder>
     {
         _entries.Add(key, value);
         _hasUnpromotedEntries = true;
+        _built = null;
         return this;
     }
 
     void IDictionary<TKey, TBuilder>.Add(TKey key, TBuilder value)
     {
         _entries.Add(key, value);
+        _built = null;
     }
 
     public void Add(KeyValuePair<TKey, TBuilder> item)
@@ -290,12 +365,14 @@ public sealed class DictionaryBuilder<TKey, TSource, TBuilder>
         ((ICollection<KeyValuePair<TKey, BuilderSlot<TSource, TBuilder>>>)_entries).Add(
             new KeyValuePair<TKey, BuilderSlot<TSource, TBuilder>>(item.Key, item.Value)
         );
+        _built = null;
     }
 
     [OverloadResolutionPriority(1)]
     public DictionaryBuilder<TKey, TSource, TBuilder> With(TKey key, TBuilder value)
     {
         _entries[key] = value;
+        _built = null;
         return this;
     }
 
@@ -303,6 +380,7 @@ public sealed class DictionaryBuilder<TKey, TSource, TBuilder>
     {
         _entries[key] = value;
         _hasUnpromotedEntries = true;
+        _built = null;
         return this;
     }
 
@@ -318,23 +396,88 @@ public sealed class DictionaryBuilder<TKey, TSource, TBuilder>
                     configure(existingBuilder);
                     return this;
                 case TSource existingSource:
-                    var promoted = TBuilder.Create(existingSource);
-                    _entries[key] = promoted;
-                    configure(promoted);
+                    configure(Promote(key, existingSource));
                     return this;
             }
         }
 
         var created = TBuilder.Create();
         _entries[key] = created;
+        _built = null;
         configure(created);
         return this;
+    }
+
+    // Builds every value builder and puts the source it built back in its place, so the value
+    // builders this dictionary handed out are detached from it once it returns. Returns the
+    // collection built last time when no value changed since.
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public TCollection Build<TCollection>(
+        Func<KeyValuePair<TKey, TSource>[], IEqualityComparer<TKey>, TCollection> create
+    )
+        where TCollection : notnull
+    {
+        ArgumentNullException.ThrowIfNull(create);
+
+        List<KeyValuePair<TKey, TBuilder>>? builders = null;
+        foreach (var pair in _entries)
+        {
+            if (pair.Value is TBuilder builder)
+            {
+                (builders ??= []).Add(new KeyValuePair<TKey, TBuilder>(pair.Key, builder));
+            }
+        }
+
+        if (builders is not null)
+        {
+            foreach (var (key, builder) in builders)
+            {
+                var value = builder.Build();
+                _entries[key] = value;
+
+                if (
+                    _built is not null
+                    && !(
+                        _promoted is not null
+                        && _promoted.TryGetValue(builder, out var original)
+                        && ReferenceEquals(original, value)
+                    )
+                )
+                {
+                    _built = null;
+                }
+            }
+
+            _hasUnpromotedEntries = true;
+        }
+
+        _promoted?.Clear();
+
+        if (_built is TCollection built)
+        {
+            return built;
+        }
+
+        var entries = new KeyValuePair<TKey, TSource>[_entries.Count];
+        var index = 0;
+        foreach (var pair in _entries)
+        {
+            entries[index++] = new KeyValuePair<TKey, TSource>(
+                pair.Key,
+                pair.Value is TSource source ? source : null!
+            );
+        }
+
+        var result = create(entries, _entries.Comparer);
+        _built = result;
+        return result;
     }
 
     public void Clear()
     {
         _entries.Clear();
         _hasUnpromotedEntries = false;
+        _built = null;
     }
 
     public bool Contains(KeyValuePair<TKey, TBuilder> item)
@@ -371,7 +514,13 @@ public sealed class DictionaryBuilder<TKey, TSource, TBuilder>
 
     public bool Remove(TKey key)
     {
-        return _entries.Remove(key);
+        if (!_entries.Remove(key))
+        {
+            return false;
+        }
+
+        _built = null;
+        return true;
     }
 
     public bool Remove(KeyValuePair<TKey, TBuilder> item)
@@ -381,7 +530,7 @@ public sealed class DictionaryBuilder<TKey, TSource, TBuilder>
             return false;
         }
 
-        return _entries.Remove(item.Key);
+        return Remove(item.Key);
     }
 
     public bool TryGetValue(TKey key, out TBuilder value)
@@ -420,12 +569,24 @@ public sealed class DictionaryBuilder<TKey, TSource, TBuilder>
             case TBuilder builder:
                 return builder;
             case TSource source:
-                var promoted = TBuilder.Create(source);
-                _entries[key] = promoted;
-                return promoted;
+                return Promote(key, source);
             case null:
                 return null!;
         }
+    }
+
+    private TBuilder Promote(TKey key, TSource source)
+    {
+        var promoted = TBuilder.Create(source);
+        _entries[key] = promoted;
+
+        if (_built is not null)
+        {
+            _promoted ??= new Dictionary<TBuilder, TSource>(ReferenceEqualityComparer.Instance);
+            _promoted.Add(promoted, source);
+        }
+
+        return promoted;
     }
 
     private void PromoteAll()
@@ -450,7 +611,7 @@ public sealed class DictionaryBuilder<TKey, TSource, TBuilder>
             {
                 if (_entries[key] is TSource source)
                 {
-                    _entries[key] = TBuilder.Create(source);
+                    Promote(key, source);
                 }
             }
         }

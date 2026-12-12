@@ -10,4 +10,6 @@ public interface IEnterpriseBuilder<TSource, TBuilder>
     static abstract TBuilder Create();
 
     static abstract TBuilder Create(TSource source);
+
+    TSource Build();
 }
