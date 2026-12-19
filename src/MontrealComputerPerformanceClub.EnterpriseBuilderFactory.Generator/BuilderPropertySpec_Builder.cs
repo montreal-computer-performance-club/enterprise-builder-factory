@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.CodeAnalysis;
 
@@ -210,124 +209,60 @@ partial class BuilderPropertySpec
             CancellationToken cancellationToken
         )
         {
-            if (TryClassifyCollectionType(propertyType) is not { } collectionInfo)
+            if (CollectionType.TryCreate(propertyType) is not { } collectionType)
             {
                 return null;
             }
 
+            var definition = collectionType.Definition;
             var backingFieldIdentifier = fieldNameSet.Allocate(camelName);
 
             var nestedElementBuilder = TryFindNestedBuilderType(
-                collectionInfo.ElementOrValueType,
+                collectionType.ElementOrValueType,
                 builderSymbol,
                 cancellationToken
             );
-
-            // The element type of a list or the value type of a dictionary, as the model declares it
-            // and, when it has a builder of its own, as the pair of types its slots hold.
-            var elementTypeName = collectionInfo.ElementOrValueType.ToDisplayString(
-                Constants.TypeDisplayFormat
+            var slotBuilderTypeArguments = collectionType.GetSlotBuilderTypeArguments(
+                nestedElementBuilder
             );
-            var elementSlotTypeNames = nestedElementBuilder is null
-                ? ImmutableArray.Create(elementTypeName)
-                : ImmutableArray.Create(
-                    collectionInfo
-                        .ElementOrValueType.WithNullableAnnotation(NullableAnnotation.NotAnnotated)
-                        .ToDisplayString(Constants.TypeDisplayFormat),
-                    nestedElementBuilder
-                        .WithNullableAnnotation(NullableAnnotation.NotAnnotated)
-                        .ToDisplayString(Constants.TypeDisplayFormat)
-                );
-
-            string slotSourceTypeName;
-            string sourceInputParameterTypeName;
-            if (collectionInfo.ImmutableArrayKind != ImmutableArrayKind.None)
-            {
-                slotSourceTypeName =
-                    $"global::System.Collections.Generic.IReadOnlyList<{elementTypeName}>";
-                var immutableArrayDisplay =
-                    $"global::System.Collections.Immutable.ImmutableArray<{elementTypeName}>";
-                sourceInputParameterTypeName =
-                    collectionInfo.ImmutableArrayKind == ImmutableArrayKind.NullableValueType
-                        ? $"{immutableArrayDisplay}?"
-                        : immutableArrayDisplay;
-            }
-            else
-            {
-                slotSourceTypeName = propertyType
-                    .WithNullableAnnotation(NullableAnnotation.NotAnnotated)
-                    .ToDisplayString(Constants.TypeDisplayFormat);
-                sourceInputParameterTypeName = propertyType
-                    .WithNullableAnnotation(NullableAnnotation.Annotated)
-                    .ToDisplayString(Constants.TypeDisplayFormat);
-            }
-
-            string slotBuilderTypeName;
-            ImmutableArray<string> slotBuilderTypeArguments;
-            string promoteFunction;
-            (string Wrapper, string Callee, FactoryArguments Arguments) factory;
-            ImmutableArray<string> factoryTypeArguments;
-
-            if (collectionInfo.Kind == CollectionKind.List)
-            {
-                slotBuilderTypeName = Constants.ListBuilderQualifiedName;
-                slotBuilderTypeArguments = elementSlotTypeNames;
-                promoteFunction = nestedElementBuilder is null
-                    ? $"{Constants.BuilderCollectionsQualifiedName}.PromoteList"
-                    : $"{Constants.BuilderCollectionsQualifiedName}.PromoteBuildableList";
-                factory = SelectListFactory(collectionInfo);
-                factoryTypeArguments = [elementTypeName];
-            }
-            else
-            {
-                var keyTypeName = collectionInfo
-                    .KeyType!.WithNullableAnnotation(NullableAnnotation.NotAnnotated)
-                    .ToDisplayString(Constants.TypeDisplayFormat);
-
-                slotBuilderTypeName = Constants.DictionaryBuilderQualifiedName;
-                slotBuilderTypeArguments = elementSlotTypeNames.Insert(0, keyTypeName);
-                promoteFunction = nestedElementBuilder is null
-                    ? $"{Constants.BuilderCollectionsQualifiedName}.PromoteDictionary"
-                    : $"{Constants.BuilderCollectionsQualifiedName}.PromoteBuildableDictionary";
-                factory = SelectDictionaryFactory(collectionInfo);
-                factoryTypeArguments = [keyTypeName, elementTypeName];
-            }
+            var sourceInputParameterTypeName = collectionType.SourceInputParameterTypeName;
 
             // A collection of plain elements whose builder is the very type the model declares takes
             // that type through the overload for the builder.
             var emitSourceWithOverload =
                 nestedElementBuilder is not null
                 || !String.Equals(
-                    $"{slotBuilderTypeName}<{String.Join(", ", slotBuilderTypeArguments)}>?",
+                    $"{definition.SlotBuilderTypeName}<{String.Join(", ", slotBuilderTypeArguments)}>?",
                     sourceInputParameterTypeName,
                     StringComparison.Ordinal
                 );
 
             return new CollectionSlotBuilderPropertySpec
             {
-                CollectionKind = collectionInfo.Kind,
+                CollectionKind = definition.Kind,
                 AccessibilityKeyword = accessibilityKeyword,
                 PropertyIdentifier = propertyIdentifier,
                 WithMethodIdentifier = withMethodIdentifier,
                 ParameterIdentifier = parameterIdentifier,
-                SlotSourceTypeName = slotSourceTypeName,
-                SlotBuilderTypeName = slotBuilderTypeName,
+                SlotSourceTypeName = collectionType.SlotSourceTypeName,
+                SlotBuilderTypeName = definition.SlotBuilderTypeName,
                 SlotBuilderTypeArguments = slotBuilderTypeArguments,
                 SourceInputParameterTypeName = sourceInputParameterTypeName,
                 EmitSourceWithOverload = emitSourceWithOverload,
-                ImmutableArrayKind = collectionInfo.ImmutableArrayKind,
-                PromoteFunction = promoteFunction,
-                PromoteComparerProperty = collectionInfo.DictionaryComparerPropertyName
-                    ?? String.Empty,
-                FactoryCallee = factory.Callee,
-                FactoryWrapperCallee = factory.Wrapper,
-                FactoryArguments = factory.Arguments,
-                FactoryTypeArguments = factoryTypeArguments,
+                ImmutableArrayKind = collectionType.ImmutableArrayKind,
+                PromoteFunction = definition.GetPromoteFunction(
+                    elementsHaveBuilder: nestedElementBuilder is not null
+                ),
+                PromoteComparerProperty = definition.ComparerPropertyName ?? String.Empty,
+                FactoryCallee = definition.FactoryCallee,
+                FactoryWrapperCallee = definition.FactoryWrapperCallee,
+                FactoryArguments = definition.FactoryArguments,
+                FactoryTypeArguments = collectionType.FactoryTypeArguments,
                 BackingFieldIdentifier = backingFieldIdentifier,
                 BuildLocalIdentifier = FormatBuildLocalIdentifier(backingFieldIdentifier.Name),
                 BuildNullHandling =
                     isNonNullableReference
-                    && collectionInfo.ImmutableArrayKind == ImmutableArrayKind.None
+                    && collectionType.ImmutableArrayKind == ImmutableArrayKind.None
                         ? NullHandling.Empty
                         : NullHandling.Accept,
             };
@@ -524,356 +459,6 @@ partial class BuilderPropertySpec
                 );
 
             return hasUsableParameterless && hasUsableCopy;
-        }
-
-        private static CollectionTypeInfo? TryClassifyCollectionType(ITypeSymbol propertyType)
-        {
-            if (propertyType.SpecialType == SpecialType.System_String)
-            {
-                return null;
-            }
-
-            if (propertyType is IArrayTypeSymbol arrayType)
-            {
-                if (
-                    arrayType.Rank != 1
-                    || arrayType.ElementType.TypeKind
-                        is TypeKind.Pointer
-                            or TypeKind.FunctionPointer
-                )
-                {
-                    return null;
-                }
-
-                return new CollectionTypeInfo
-                {
-                    Kind = CollectionKind.List,
-                    ElementOrValueType = arrayType.ElementType,
-                    TypeNamespace = "System",
-                    TypeName = "Array",
-                };
-            }
-
-            if (
-                propertyType is INamedTypeSymbol
-                {
-                    OriginalDefinition.SpecialType: SpecialType.System_Nullable_T,
-                    TypeArguments.Length: 1
-                } nullableType
-            )
-            {
-                if (
-                    nullableType.TypeArguments[0] is INamedTypeSymbol innerNamed
-                    && IsImmutableArrayType(innerNamed)
-                    && innerNamed.TypeArguments[0].TypeKind
-                        is not (TypeKind.Pointer or TypeKind.FunctionPointer)
-                )
-                {
-                    return new CollectionTypeInfo
-                    {
-                        Kind = CollectionKind.List,
-                        ElementOrValueType = innerNamed.TypeArguments[0],
-                        ImmutableArrayKind = ImmutableArrayKind.NullableValueType,
-                        TypeNamespace = "System.Collections.Immutable",
-                        TypeName = "ImmutableArray",
-                    };
-                }
-
-                return null;
-            }
-
-            if (propertyType is not INamedTypeSymbol { IsGenericType: true } namedType)
-            {
-                return null;
-            }
-
-            foreach (var typeArg in namedType.TypeArguments)
-            {
-                if (typeArg.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer)
-                {
-                    return null;
-                }
-            }
-
-            var originalDef = namedType.OriginalDefinition;
-            if (
-                originalDef.ContainingType is not null
-                || originalDef.ContainingNamespace.IsGlobalNamespace
-            )
-            {
-                return null;
-            }
-
-            var ns = originalDef.ContainingNamespace.ToDisplayString();
-            var name = originalDef.Name;
-
-            if (originalDef.Arity == 1)
-            {
-                if (IsImmutableArrayType(namedType))
-                {
-                    return new CollectionTypeInfo
-                    {
-                        Kind = CollectionKind.List,
-                        ElementOrValueType = namedType.TypeArguments[0],
-                        ImmutableArrayKind = ImmutableArrayKind.ValueType,
-                        TypeNamespace = ns,
-                        TypeName = name,
-                    };
-                }
-
-                if (IsKnownSingleElementCollectionType(ns, name))
-                {
-                    return new CollectionTypeInfo
-                    {
-                        Kind = CollectionKind.List,
-                        ElementOrValueType = namedType.TypeArguments[0],
-                        TypeNamespace = ns,
-                        TypeName = name,
-                    };
-                }
-
-                return null;
-            }
-
-            if (
-                originalDef.Arity == 2
-                && TryMatchKnownDictionaryType(ns, name, out var comparerProp)
-            )
-            {
-                return new CollectionTypeInfo
-                {
-                    Kind = CollectionKind.Dictionary,
-                    KeyType = namedType.TypeArguments[0],
-                    ElementOrValueType = namedType.TypeArguments[1],
-                    DictionaryComparerPropertyName = comparerProp,
-                    TypeNamespace = ns,
-                    TypeName = name,
-                };
-            }
-
-            return null;
-        } // What turns the built elements, a fresh array the result may keep, into the collection type
-
-        // the model declares: a constructor or factory method, sometimes inside a read-only wrapper.
-        // No callee at all means that the array itself is the collection.
-        private static (
-            string Wrapper,
-            string Callee,
-            FactoryArguments Arguments
-        ) SelectListFactory(CollectionTypeInfo collectionInfo)
-        {
-            const string generic = "global::System.Collections.Generic";
-            const string objectModel = "global::System.Collections.ObjectModel";
-            const string immutable = "global::System.Collections.Immutable";
-
-            var (wrapper, callee) = (collectionInfo.TypeNamespace, collectionInfo.TypeName) switch
-            {
-                ("System", "Array") => (String.Empty, String.Empty),
-                ("System.Collections.Generic", "List" or "IList" or "ICollection") => (
-                    String.Empty,
-                    $"new {generic}.List"
-                ),
-                ("System.Collections.Generic", "HashSet" or "ISet") => (
-                    String.Empty,
-                    $"new {generic}.HashSet"
-                ),
-                ("System.Collections.Generic", "IReadOnlySet") => (
-                    $"new {objectModel}.ReadOnlySet",
-                    $"new {generic}.HashSet"
-                ),
-                ("System.Collections.Generic", "SortedSet") => (
-                    String.Empty,
-                    $"new {generic}.SortedSet"
-                ),
-                ("System.Collections.ObjectModel", "Collection") => (
-                    $"new {objectModel}.Collection",
-                    $"new {generic}.List"
-                ),
-                ("System.Collections.ObjectModel", "ReadOnlyCollection") => (
-                    String.Empty,
-                    $"new {objectModel}.ReadOnlyCollection"
-                ),
-                ("System.Collections.Immutable", "ImmutableList" or "IImmutableList") => (
-                    String.Empty,
-                    $"{immutable}.ImmutableList.CreateRange"
-                ),
-                ("System.Collections.Immutable", "ImmutableHashSet" or "IImmutableSet") => (
-                    String.Empty,
-                    $"{immutable}.ImmutableHashSet.CreateRange"
-                ),
-                ("System.Collections.Immutable", "ImmutableSortedSet") => (
-                    String.Empty,
-                    $"{immutable}.ImmutableSortedSet.CreateRange"
-                ),
-                ("System.Collections.Frozen", "FrozenSet") => (
-                    String.Empty,
-                    "global::System.Collections.Frozen.FrozenSet.ToFrozenSet"
-                ),
-                // ImmutableArray, and the read-only interfaces it implements: IReadOnlyList,
-                // IReadOnlyCollection and IEnumerable. It wraps the array without copying it.
-                _ => (
-                    String.Empty,
-                    "global::System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray"
-                ),
-            };
-
-            return (wrapper, callee, FactoryArguments.Items);
-        }
-
-        private static (
-            string Wrapper,
-            string Callee,
-            FactoryArguments Arguments
-        ) SelectDictionaryFactory(CollectionTypeInfo collectionInfo)
-        {
-            const string generic = "global::System.Collections.Generic";
-            const string immutable = "global::System.Collections.Immutable";
-            const string dictionary = $"new {generic}.Dictionary";
-
-            return (collectionInfo.TypeNamespace, collectionInfo.TypeName) switch
-            {
-                ("System.Collections.Generic", "SortedDictionary") => (
-                    $"new {generic}.SortedDictionary",
-                    dictionary,
-                    FactoryArguments.ItemsThenComparer
-                ),
-                ("System.Collections.Generic", "SortedList") => (
-                    $"new {generic}.SortedList",
-                    dictionary,
-                    FactoryArguments.ItemsThenComparer
-                ),
-                ("System.Collections.Generic", "IReadOnlyDictionary")
-                or ("System.Collections.ObjectModel", "ReadOnlyDictionary") => (
-                    "new global::System.Collections.ObjectModel.ReadOnlyDictionary",
-                    dictionary,
-                    FactoryArguments.ItemsThenComparer
-                ),
-                ("System.Collections.Concurrent", "ConcurrentDictionary") => (
-                    String.Empty,
-                    "new global::System.Collections.Concurrent.ConcurrentDictionary",
-                    FactoryArguments.ItemsThenComparer
-                ),
-                ("System.Collections.Immutable", "ImmutableDictionary" or "IImmutableDictionary") =>
-                    (
-                        String.Empty,
-                        $"{immutable}.ImmutableDictionary.CreateRange",
-                        FactoryArguments.ComparerThenItems
-                    ),
-                ("System.Collections.Immutable", "ImmutableSortedDictionary") => (
-                    String.Empty,
-                    $"{immutable}.ImmutableSortedDictionary.CreateRange",
-                    FactoryArguments.Items
-                ),
-                ("System.Collections.Frozen", "FrozenDictionary") => (
-                    String.Empty,
-                    "global::System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary",
-                    FactoryArguments.ItemsThenComparer
-                ),
-                // Dictionary and IDictionary.
-                _ => (String.Empty, dictionary, FactoryArguments.ItemsThenComparer),
-            };
-        }
-
-        private static bool IsImmutableArrayType(INamedTypeSymbol namedType)
-        {
-            var originalDef = namedType.OriginalDefinition;
-            return originalDef is { Arity: 1, ContainingType: null }
-                && String.Equals(originalDef.Name, "ImmutableArray", StringComparison.Ordinal)
-                && !originalDef.ContainingNamespace.IsGlobalNamespace
-                && String.Equals(
-                    originalDef.ContainingNamespace.ToDisplayString(),
-                    "System.Collections.Immutable",
-                    StringComparison.Ordinal
-                );
-        }
-
-        private static bool IsKnownSingleElementCollectionType(string ns, string name)
-        {
-            return ns switch
-            {
-                "System.Collections.Generic" => name
-                    is "List"
-                        or "IList"
-                        or "IReadOnlyList"
-                        or "ICollection"
-                        or "IReadOnlyCollection"
-                        or "IEnumerable"
-                        or "HashSet"
-                        or "SortedSet"
-                        or "ISet"
-                        or "IReadOnlySet",
-                "System.Collections.ObjectModel" => name is "Collection" or "ReadOnlyCollection",
-                "System.Collections.Immutable" => name
-                    is "ImmutableList"
-                        or "IImmutableList"
-                        or "ImmutableHashSet"
-                        or "ImmutableSortedSet"
-                        or "IImmutableSet",
-                "System.Collections.Frozen" => String.Equals(
-                    name,
-                    "FrozenSet",
-                    StringComparison.Ordinal
-                ),
-                _ => false,
-            };
-        }
-
-        private static bool TryMatchKnownDictionaryType(
-            string ns,
-            string name,
-            out string? comparerPropertyName
-        )
-        {
-            comparerPropertyName = null;
-
-            switch (ns)
-            {
-                case "System.Collections.Generic":
-                    if (String.Equals(name, "Dictionary", StringComparison.Ordinal))
-                    {
-                        comparerPropertyName = "Comparer";
-                        return true;
-                    }
-
-                    return name
-                        is "IDictionary"
-                            or "IReadOnlyDictionary"
-                            or "SortedDictionary"
-                            or "SortedList";
-
-                case "System.Collections.ObjectModel":
-                    return String.Equals(name, "ReadOnlyDictionary", StringComparison.Ordinal);
-
-                case "System.Collections.Concurrent":
-                    if (String.Equals(name, "ConcurrentDictionary", StringComparison.Ordinal))
-                    {
-                        comparerPropertyName = "Comparer";
-                        return true;
-                    }
-
-                    return false;
-
-                case "System.Collections.Immutable":
-                    if (String.Equals(name, "ImmutableDictionary", StringComparison.Ordinal))
-                    {
-                        comparerPropertyName = "KeyComparer";
-                        return true;
-                    }
-
-                    return name is "ImmutableSortedDictionary" or "IImmutableDictionary";
-
-                case "System.Collections.Frozen":
-                    if (String.Equals(name, "FrozenDictionary", StringComparison.Ordinal))
-                    {
-                        comparerPropertyName = "Comparer";
-                        return true;
-                    }
-
-                    return false;
-
-                default:
-                    return false;
-            }
         }
 
         private static Identifier FormatBuildLocalIdentifier(string backingFieldName)
