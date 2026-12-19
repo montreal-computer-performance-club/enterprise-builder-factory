@@ -113,6 +113,7 @@ partial class BuilderSpec
                 TypeHierarchy = hierarchy.ToImmutable(),
                 BuilderConstructorIdentifier = builderConstructorName,
                 OuterModelTypeName = outerModelTypeName,
+                OuterModelName = outerModelSymbol.Name,
                 BuilderFullTypeName = builderFullTypeName,
                 EmitParameterlessConstructor = emitParameterlessConstructor,
                 EmitCopyConstructor = emitCopyConstructor,

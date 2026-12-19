@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 
 namespace MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator;
 
@@ -38,10 +37,6 @@ partial class BuilderPropertySpec
             var isNonNullableReference =
                 propertySymbol.Type is
                 { IsReferenceType: true, NullableAnnotation: NullableAnnotation.NotAnnotated };
-            var requiredMessage = SymbolDisplay.FormatLiteral(
-                $"{builderSymbol.ContainingType?.Name}.{propertySymbol.Name} must be set before calling Build().",
-                quote: true
-            );
 
             var accessibilityKeyword =
                 propertySymbol.DeclaredAccessibility == Accessibility.Internal
@@ -70,9 +65,8 @@ partial class BuilderPropertySpec
 
                 var backingFieldName = reservedFieldNames.Allocate(camelName);
 
-                spec = new BuilderPropertySpec
+                spec = new ObjectSlotBuilderPropertySpec
                 {
-                    SlotKind = SlotKind.Object,
                     AccessibilityKeyword = accessibilityKeyword,
                     PropertyIdentifier = propertyIdentifier,
                     WithMethodIdentifier = withMethodIdentifier,
@@ -86,13 +80,11 @@ partial class BuilderPropertySpec
                     SourceInputParameterTypeName = nullableSourceType.ToDisplayString(
                         Constants.TypeDisplayFormat
                     ),
-                    EmitSourceWithOverload = true,
                     BackingFieldIdentifier = backingFieldName,
                     BuildLocalIdentifier = FormatBuildLocalIdentifier(backingFieldName.Name),
                     BuildNullHandling = isNonNullableReference
                         ? NullHandling.Throw
                         : NullHandling.Accept,
-                    BuildRequiredMessage = requiredMessage,
                 };
                 return true;
             }
@@ -141,16 +133,14 @@ partial class BuilderPropertySpec
                 buildNullHandling = NullHandling.Suppress;
             }
 
-            spec = new BuilderPropertySpec
+            spec = new ScalarBuilderPropertySpec
             {
-                SlotKind = SlotKind.Scalar,
                 AccessibilityKeyword = accessibilityKeyword,
                 TypeName = builderPropertyType.ToDisplayString(Constants.TypeDisplayFormat),
                 PropertyIdentifier = propertyIdentifier,
                 WithMethodIdentifier = withMethodIdentifier,
                 ParameterIdentifier = parameterIdentifier,
                 BuildNullHandling = buildNullHandling,
-                BuildRequiredMessage = requiredMessage,
                 SetterChangeCheck = GetSetterChangeCheck(propertySymbol.Type),
             };
             return true;
@@ -208,7 +198,7 @@ partial class BuilderPropertySpec
             }
         }
 
-        private BuilderPropertySpec? TryCreateCollectionPropertySpec(
+        private CollectionSlotBuilderPropertySpec? TryCreateCollectionPropertySpec(
             ITypeSymbol propertyType,
             bool isNonNullableReference,
             string accessibilityKeyword,
@@ -272,7 +262,6 @@ partial class BuilderPropertySpec
                     .ToDisplayString(Constants.TypeDisplayFormat);
             }
 
-            SlotKind slotKind;
             string slotBuilderTypeName;
             ImmutableArray<string> slotBuilderTypeArguments;
             string promoteFunction;
@@ -281,7 +270,6 @@ partial class BuilderPropertySpec
 
             if (collectionInfo.Kind == CollectionKind.List)
             {
-                slotKind = SlotKind.List;
                 slotBuilderTypeName = Constants.ListBuilderQualifiedName;
                 slotBuilderTypeArguments = elementSlotTypeNames;
                 promoteFunction = nestedElementBuilder is null
@@ -296,7 +284,6 @@ partial class BuilderPropertySpec
                     .KeyType!.WithNullableAnnotation(NullableAnnotation.NotAnnotated)
                     .ToDisplayString(Constants.TypeDisplayFormat);
 
-                slotKind = SlotKind.Dictionary;
                 slotBuilderTypeName = Constants.DictionaryBuilderQualifiedName;
                 slotBuilderTypeArguments = elementSlotTypeNames.Insert(0, keyTypeName);
                 promoteFunction = nestedElementBuilder is null
@@ -316,9 +303,9 @@ partial class BuilderPropertySpec
                     StringComparison.Ordinal
                 );
 
-            return new BuilderPropertySpec
+            return new CollectionSlotBuilderPropertySpec
             {
-                SlotKind = slotKind,
+                CollectionKind = collectionInfo.Kind,
                 AccessibilityKeyword = accessibilityKeyword,
                 PropertyIdentifier = propertyIdentifier,
                 WithMethodIdentifier = withMethodIdentifier,

@@ -11,6 +11,9 @@ internal sealed partial class BuilderSpec : IEquatable<BuilderSpec>
     public required ImmutableArray<string> TypeHierarchy { get; init; }
     public required Identifier BuilderConstructorIdentifier { get; init; }
     public required string OuterModelTypeName { get; init; }
+
+    // The name of the model alone, as messages give it.
+    public required string OuterModelName { get; init; }
     public required string BuilderFullTypeName { get; init; }
     public required bool EmitParameterlessConstructor { get; init; }
     public required bool EmitCopyConstructor { get; init; }
@@ -74,6 +77,7 @@ internal sealed partial class BuilderSpec : IEquatable<BuilderSpec>
             && TypeHierarchy.SequenceEqual(other.TypeHierarchy, StringComparer.Ordinal)
             && BuilderConstructorIdentifier == other.BuilderConstructorIdentifier
             && String.Equals(OuterModelTypeName, other.OuterModelTypeName, StringComparison.Ordinal)
+            && String.Equals(OuterModelName, other.OuterModelName, StringComparison.Ordinal)
             && String.Equals(
                 BuilderFullTypeName,
                 other.BuilderFullTypeName,
@@ -103,6 +107,7 @@ internal sealed partial class BuilderSpec : IEquatable<BuilderSpec>
         }
         hashCode.Add(BuilderConstructorIdentifier);
         hashCode.Add(OuterModelTypeName, StringComparer.Ordinal);
+        hashCode.Add(OuterModelName, StringComparer.Ordinal);
         hashCode.Add(BuilderFullTypeName, StringComparer.Ordinal);
         hashCode.Add(EmitParameterlessConstructor);
         hashCode.Add(EmitCopyConstructor);

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 
 namespace MontrealComputerPerformanceClub.EnterpriseBuilderFactory.Generator;
@@ -76,7 +77,7 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
 
         foreach (var prop in spec.Properties)
         {
-            if (!prop.IsSlotBacked)
+            if (prop is not SlotBackedBuilderPropertySpec slotBacked)
             {
                 continue;
             }
@@ -84,11 +85,16 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
             source.AppendLine($"private {BuilderSlotQualifiedName}<");
             using (source.EnterIndent())
             {
-                source.AppendLine($"{prop.SlotSourceTypeName},");
-                RenderSlotBuilderType(source, prop, prefix: String.Empty, suffix: String.Empty);
+                source.AppendLine($"{slotBacked.SlotSourceTypeName},");
+                RenderSlotBuilderType(
+                    source,
+                    slotBacked,
+                    prefix: String.Empty,
+                    suffix: String.Empty
+                );
             }
 
-            source.AppendLine($"> {prop.BackingFieldIdentifier};");
+            source.AppendLine($"> {slotBacked.BackingFieldIdentifier};");
 
             wroteAnyMember = true;
         }
@@ -154,11 +160,11 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
 
                     foreach (var prop in spec.Properties)
                     {
-                        if (prop.IsSlotBacked)
+                        if (prop is SlotBackedBuilderPropertySpec slotBacked)
                         {
                             RenderSourceToSlotAssignment(
                                 source,
-                                prop,
+                                slotBacked,
                                 $"source.{prop.PropertyIdentifier}"
                             );
                         }
@@ -198,14 +204,15 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
                     source.AppendLine();
                 }
 
-                var prop = spec.Properties[i];
-                if (prop.IsSlotBacked)
+                switch (spec.Properties[i])
                 {
-                    RenderSlotBackedProperty(source, prop);
-                }
-                else
-                {
-                    RenderScalarProperty(source, spec, prop);
+                    case SlotBackedBuilderPropertySpec slotBacked:
+                        RenderSlotBackedProperty(source, slotBacked);
+                        break;
+
+                    case ScalarBuilderPropertySpec scalar:
+                        RenderScalarProperty(source, spec, scalar);
+                        break;
                 }
 
                 wroteAnyMember = true;
@@ -213,13 +220,15 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
 
             foreach (var prop in spec.Properties)
             {
-                if (prop.IsSlotBacked)
+                switch (prop)
                 {
-                    RenderSlotBackedWithMethods(source, builderTypeHeader, prop);
-                }
-                else
-                {
-                    RenderScalarWithMethod(source, builderTypeHeader, prop);
+                    case SlotBackedBuilderPropertySpec slotBacked:
+                        RenderSlotBackedWithMethods(source, builderTypeHeader, slotBacked);
+                        break;
+
+                    case ScalarBuilderPropertySpec scalar:
+                        RenderScalarWithMethod(source, builderTypeHeader, scalar);
+                        break;
                 }
             }
         }
@@ -306,19 +315,19 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
     // Writes the type of the builder a slot holds, between what comes before and after it.
     private static void RenderSlotBuilderType(
         CSharpSourceBuilder source,
-        BuilderPropertySpec prop,
+        SlotBackedBuilderPropertySpec prop,
         string prefix,
         string suffix
     )
     {
-        if (prop.SlotBuilderTypeArguments.IsEmpty)
+        if (prop is not CollectionSlotBuilderPropertySpec collection)
         {
             source.AppendLine($"{prefix}{prop.SlotBuilderTypeName}{suffix}");
             return;
         }
 
         source.AppendLine($"{prefix}{prop.SlotBuilderTypeName}<");
-        RenderTypeArguments(source, prop.SlotBuilderTypeArguments);
+        RenderTypeArguments(source, collection.SlotBuilderTypeArguments);
         source.AppendLine($">{suffix}");
     }
 
@@ -338,7 +347,10 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
     }
 
     // Writes the lambda that makes the builder of a collection slot from the model's collection.
-    private static void RenderPromoteLambda(CSharpSourceBuilder source, BuilderPropertySpec prop)
+    private static void RenderPromoteLambda(
+        CSharpSourceBuilder source,
+        CollectionSlotBuilderPropertySpec prop
+    )
     {
         source.AppendLine("static source =>");
         using (source.EnterIndent())
@@ -360,11 +372,11 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
     // is held as the list it implements, and its default value as no list at all.
     private static void RenderSourceToSlotAssignment(
         CSharpSourceBuilder source,
-        BuilderPropertySpec prop,
+        SlotBackedBuilderPropertySpec prop,
         string value
     )
     {
-        switch (prop.ImmutableArrayKind)
+        switch ((prop as CollectionSlotBuilderPropertySpec)?.ImmutableArrayKind)
         {
             case ImmutableArrayKind.ValueType:
                 source.AppendLine($"{prop.BackingFieldIdentifier} = {value}.IsDefault");
@@ -415,10 +427,10 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
             var slotCount = 0;
             foreach (var prop in spec.Properties)
             {
-                if (prop.IsSlotBacked)
+                if (prop is SlotBackedBuilderPropertySpec slotBacked)
                 {
                     slotCount++;
-                    RenderBuildLocal(source, prop);
+                    RenderBuildLocal(source, slotBacked);
                 }
             }
 
@@ -440,15 +452,20 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
                     source.AppendLine($"{snapshot} is not null");
                     foreach (var prop in spec.Properties)
                     {
-                        if (!prop.IsSlotBacked)
+                        if (prop is not SlotBackedBuilderPropertySpec slotBacked)
                         {
                             continue;
                         }
 
-                        if (prop.ImmutableArrayKind != ImmutableArrayKind.None)
+                        if (
+                            slotBacked is CollectionSlotBuilderPropertySpec
+                            {
+                                ImmutableArrayKind: not ImmutableArrayKind.None
+                            }
+                        )
                         {
                             source.AppendLine(
-                                $"&& {prop.BuildLocalIdentifier} == {snapshot}.{prop.PropertyIdentifier}"
+                                $"&& {slotBacked.BuildLocalIdentifier} == {snapshot}.{prop.PropertyIdentifier}"
                             );
                             continue;
                         }
@@ -456,7 +473,7 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
                         source.AppendLine("&& global::System.Object.ReferenceEquals(");
                         using (source.EnterIndent())
                         {
-                            source.AppendLine($"{prop.BuildLocalIdentifier},");
+                            source.AppendLine($"{slotBacked.BuildLocalIdentifier},");
                             source.AppendLine($"{snapshot}.{prop.PropertyIdentifier}");
                         }
 
@@ -480,7 +497,7 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
                 source.OpenBrace();
                 foreach (var prop in spec.Properties)
                 {
-                    RenderBuildInitializer(source, prop);
+                    RenderBuildInitializer(source, spec, prop);
                 }
 
                 source.CloseBrace(";");
@@ -491,10 +508,13 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
     }
 
     // Declares the local that holds what a slot built.
-    private static void RenderBuildLocal(CSharpSourceBuilder source, BuilderPropertySpec prop)
+    private static void RenderBuildLocal(
+        CSharpSourceBuilder source,
+        SlotBackedBuilderPropertySpec prop
+    )
     {
         // An ImmutableArray is held as the list it implements, and built as one.
-        var unwrap = prop.ImmutableArrayKind switch
+        var unwrap = (prop as CollectionSlotBuilderPropertySpec)?.ImmutableArrayKind switch
         {
             ImmutableArrayKind.ValueType => "ToImmutableArray",
             ImmutableArrayKind.NullableValueType => "ToNullableImmutableArray",
@@ -514,14 +534,14 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
         source.AppendLine($"{BuilderSlotQualifiedName}.{build}(");
         using (source.EnterIndent())
         {
-            if (prop.SlotKind == SlotKind.Object)
+            if (prop is not CollectionSlotBuilderPropertySpec collection)
             {
                 source.AppendLine($"{prop.BackingFieldIdentifier}");
             }
             else
             {
                 source.AppendLine($"{prop.BackingFieldIdentifier},");
-                RenderFactoryLambda(source, prop);
+                RenderFactoryLambda(source, collection);
             }
         }
 
@@ -536,10 +556,15 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
     }
 
     // Writes the lambda that creates the model's collection from its built elements.
-    private static void RenderFactoryLambda(CSharpSourceBuilder source, BuilderPropertySpec prop)
+    private static void RenderFactoryLambda(
+        CSharpSourceBuilder source,
+        CollectionSlotBuilderPropertySpec prop
+    )
     {
         source.AppendLine(
-            prop.SlotKind == SlotKind.Dictionary ? "static (items, comparer) =>" : "static items =>"
+            prop.CollectionKind == CollectionKind.Dictionary
+                ? "static (items, comparer) =>"
+                : "static items =>"
         );
 
         using (source.EnterIndent())
@@ -579,10 +604,14 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
     }
 
     // Sets a property of the model that Build creates.
-    private static void RenderBuildInitializer(CSharpSourceBuilder source, BuilderPropertySpec prop)
+    private static void RenderBuildInitializer(
+        CSharpSourceBuilder source,
+        BuilderSpec spec,
+        BuilderPropertySpec prop
+    )
     {
-        var value = prop.IsSlotBacked
-            ? $"{prop.BuildLocalIdentifier}"
+        var value = prop is SlotBackedBuilderPropertySpec slotBacked
+            ? $"{slotBacked.BuildLocalIdentifier}"
             : $"this.{prop.PropertyIdentifier}";
 
         switch (prop.BuildNullHandling)
@@ -594,7 +623,12 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
                     source.AppendLine("?? throw new global::System.InvalidOperationException(");
                     using (source.EnterIndent())
                     {
-                        source.AppendLine(prop.BuildRequiredMessage);
+                        source.AppendLine(
+                            SymbolDisplay.FormatLiteral(
+                                $"{spec.OuterModelName}.{prop.PropertyIdentifier.Name} must be set before calling Build().",
+                                quote: true
+                            )
+                        );
                     }
 
                     source.AppendLine("),");
@@ -615,7 +649,7 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
     private static void RenderScalarProperty(
         CSharpSourceBuilder source,
         BuilderSpec spec,
-        BuilderPropertySpec prop
+        ScalarBuilderPropertySpec prop
     )
     {
         if (!spec.EmitBuildMethod)
@@ -688,7 +722,7 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
 
     private static void RenderSlotBackedProperty(
         CSharpSourceBuilder source,
-        BuilderPropertySpec prop
+        SlotBackedBuilderPropertySpec prop
     )
     {
         RenderSlotBuilderType(
@@ -705,14 +739,14 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
                 source.AppendLine($"{BuilderSlotQualifiedName}.GetOrPromote(");
                 using (source.EnterIndent())
                 {
-                    if (prop.SlotKind == SlotKind.Object)
+                    if (prop is not CollectionSlotBuilderPropertySpec collection)
                     {
                         source.AppendLine($"ref {prop.BackingFieldIdentifier}");
                     }
                     else
                     {
                         source.AppendLine($"ref {prop.BackingFieldIdentifier},");
-                        RenderPromoteLambda(source, prop);
+                        RenderPromoteLambda(source, collection);
                     }
                 }
 
@@ -726,7 +760,7 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
     private static void RenderScalarWithMethod(
         CSharpSourceBuilder source,
         string builderTypeHeader,
-        BuilderPropertySpec prop
+        ScalarBuilderPropertySpec prop
     )
     {
         source.AppendLine();
@@ -754,7 +788,7 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
     private static void RenderSlotBackedWithMethods(
         CSharpSourceBuilder source,
         string builderTypeHeader,
-        BuilderPropertySpec prop
+        SlotBackedBuilderPropertySpec prop
     )
     {
         // 1. WithProp(TExposedBuilder? prop) - prioritized for null/empty collection literal disambiguation
@@ -783,7 +817,7 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
         }
 
         // 2. WithProp(TSource? prop) - stores source value directly in CoW slot
-        if (prop.EmitSourceWithOverload)
+        if (prop is not CollectionSlotBuilderPropertySpec { EmitSourceWithOverload: false })
         {
             source.AppendLine();
             source.AppendLine(
@@ -836,7 +870,7 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
                 source.AppendLine($"{BuilderSlotQualifiedName}.GetOrInitialize(");
                 using (source.EnterIndent())
                 {
-                    if (prop.SlotKind == SlotKind.Object)
+                    if (prop is not CollectionSlotBuilderPropertySpec collection)
                     {
                         source.AppendLine($"ref {prop.BackingFieldIdentifier}");
                     }
@@ -849,7 +883,7 @@ public sealed class EnterpriseBuilderGenerator : IIncrementalGenerator
                             RenderSlotBuilderType(source, prop, prefix: "new ", suffix: "(),");
                         }
 
-                        RenderPromoteLambda(source, prop);
+                        RenderPromoteLambda(source, collection);
                     }
                 }
 
